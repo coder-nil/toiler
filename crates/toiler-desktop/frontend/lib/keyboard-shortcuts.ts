@@ -10,6 +10,19 @@ export interface KeyboardShortcutDefinition {
   noteKey?: string;
 }
 
+// 这里只选择各平台的常用显示组合，不限制实际监听器接受的兼容按键。
+export function getShortcutDisplayCombos(shortcut: KeyboardShortcutDefinition, isMac: boolean) {
+  return shortcut.combos
+    .filter((combo) => isMac ? !combo.includes("Ctrl") : !combo.includes("Cmd"))
+    .map((combo) => combo.map((key) => {
+      if (key === "Ctrl/Cmd") return isMac ? "⌘" : "Ctrl";
+      if (key === "Cmd") return "⌘";
+      if (isMac && key === "Alt") return "⌥";
+      if (isMac && key === "Shift") return "⇧";
+      return key;
+    }));
+}
+
 export const PRIMARY_SHORTCUT_BINDINGS = {
   newSession: { key: "n", code: "KeyN" },
   showSidebar: { key: "b", code: "KeyB" },

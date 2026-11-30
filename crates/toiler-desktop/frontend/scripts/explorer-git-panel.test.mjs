@@ -130,9 +130,18 @@ test("取消凭据确认不拉取，确认保留原拉取模式，留空不会�
   assert.match(panel, /onCancel=\{\(\) => setPullPrompt\(null\)\}/);
   assert.match(panel, /onConfirm=\{\(draft\) => \{ setPullPrompt\(null\); pull\(pullPrompt\.rebase, draft\); \}\}/);
   assert.match(panel, /run\("pull", \{ rebase \}, draft\)/);
-  assert.match(panel, /isRemoteAction\(gitAction\) && draft\?\.secret && draft\.secret !== SAVED_CREDENTIAL_MASK/);
-  assert.match(panel, /\.\.\.\(credential && draft \? \{ credential, rememberCredential: draft\.rememberCredential \} : \{\}\)/);
+  assert.match(panel, /const canUsePanelCredential = isRemoteAction\(gitAction\) \|\|/);
+  assert.match(panel, /canUsePanelCredential && draft\?\.secret && draft\.secret !== SAVED_CREDENTIAL_MASK/);
+  assert.match(panel, /const credentials = credential && draft \? \{\s*credential, rememberCredential: draft\.rememberCredential,/);
+  assert.match(panel, /action: gitAction, \.\.\.payload, \.\.\.credentials/);
   assert.match(panel, /onCancel=\{\(event\) => \{ event\.preventDefault\(\); onCancel\(\); \}\}/);
+});
+
+test("两种提交共用上游检查，确认提交成功后才清空说明或打开推送预览", () => {
+  assert.match(panel, /const firstAction = action === "commit_and_push" \? "commit" : action/);
+  assert.match(panel, /gitAction === "commit" \? \{ credentialRemote: summary\?\.remote \}/);
+  assert.match(panel, /const data = await request\(firstAction, extra\);\s*if \(firstAction === "commit"\) setMessage\(""\);\s*setSummary\(data\);\s*if \(action === "commit_and_push"\) setPushPrompt/);
+  assert.match(panel, /const canCommit = [^\n]+conflictCount === 0 && !summary\?\.operation/);
 });
 
 test("侧栏和 Git 历史按完整引用删除分支，不连带移除工作树", async () => {

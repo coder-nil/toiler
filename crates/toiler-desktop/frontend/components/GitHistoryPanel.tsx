@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ChevronRight, FileText, GitBranch, GitCommitHorizontal, GitMerge, History, MoreHorizontal, RefreshCw, Search, Tag } from "lucide-react";
+import { ChevronRight, FileText, GitBranch, GitCommitHorizontal, GitMerge, History, MoreHorizontal, RefreshCw, Search, Star, Tag } from "lucide-react";
 import type { GitDiffSelection } from "@/lib/git-workspace";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { readApiJson } from "@/lib/api-json";
 import { GIT_HISTORY_REFS_DEFAULT_WIDTH, GIT_HISTORY_REFS_MAX_WIDTH, GIT_HISTORY_REFS_MIN_WIDTH, getGitHistoryRefsDefaultWidth, getGitHistoryRefsMaxWidth } from "@/lib/panel-layout";
-import { historyFilterParams, layoutGitHistory, shortRef, type GitHistoryCriteria, type GitHistoryBranch, type GitHistoryCommit, type GitHistoryPage, type GitHistoryRef, type GitHistoryRefs } from "@/lib/git-history";
+import { favoritesFirst, historyFilterParams, layoutGitHistory, shortRef, type GitHistoryCriteria, type GitHistoryBranch, type GitHistoryCommit, type GitHistoryPage, type GitHistoryRef, type GitHistoryRefs } from "@/lib/git-history";
 import { CommitActionMenu, CommitResetDialog, type CommitActionAnchor, type CommitActionTarget, type GitResetMode } from "./GitHistoryActions";
 import { GitRefActions, type RefActionAnchor } from "./GitRefActions";
 import styles from "./GitHistoryPanel.module.css";
@@ -119,7 +119,7 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
   const [filter, setFilter] = useState("");
   const [reload, setReload] = useState(0);
   const [menu, setMenu] = useState<CommitActionAnchor | null>(null);
-  const [refMenu, setRefMenu] = useState<RefActionAnchor | null>(null);
+  const [refMenu, setRefMenu] = useState<(RefActionAnchor & { group: string }) | null>(null);
   const [resetTarget, setResetTarget] = useState<CommitActionTarget | null>(null);
   const actionTrigger = useRef<HTMLButtonElement | null>(null);
   const actionPending = useRef(false);
@@ -128,6 +128,33 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
   const version = `${refreshKey}:${reload}`;
   const resource = useResource<GitHistoryRefs>(url("refs", cwd, { reload: version }));
   const { data } = resource;
+  const [favoriteUpdate, setFavoriteUpdate] = useState<{ base: GitHistoryRefs; names: ReadonlySet<string> }>();
+  const [favoritePending, setFavoritePending] = useState(false);
+  const [favoriteError, setFavoriteError] = useState(false);
+  const favorites = favoriteUpdate && favoriteUpdate.base === data ? favoriteUpdate.names : new Set(data?.favoriteBranches);
+
+  async function toggleFavorite(name: string) {
+    if (!data || favoritePending) return;
+    const favorite = !favorites.has(name);
+    setFavoritePending(true);
+    setFavoriteError(false);
+    try {
+      await readApiJson<{ ok: true }>(await fetch("/api/git/branch-favorite", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd, ref: name, favorite }),
+      }));
+      const names = new Set(favorites);
+      if (favorite) names.add(name);
+      else names.delete(name);
+      setFavoriteUpdate({ base: data, names });
+    } catch {
+      setFavoriteError(true);
+    } finally {
+      setFavoritePending(false);
+    }
+  }
+
   const selectedRef = data?.refs.some((item) => item.name === reference) ? reference : "HEAD";
   const checkedOut = data?.refs.find((item) => item.name === data.headBranch);
   const canWrite = Boolean(checkedOut?.commit);
@@ -147,7 +174,7 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
     if (restoreFocus) restoreActionFocus();
   }, [restoreActionFocus]);
 
-  function openRefMenu(anchor: RefActionAnchor) {
+  function openRefMenu(anchor: RefActionAnchor & { group: string }) {
     if (actionPending.current) return;
     actionTrigger.current = anchor.trigger;
     setMenu(null);
@@ -203,6 +230,19 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
 
   const query = filter.trim().toLowerCase();
   const visibleRefs = data?.refs.filter((item) => shortRef(item.name).toLowerCase().includes(query));
+  const visibleRefsByName = new Map(visibleRefs?.map((item) => [item.name, item]));
+  const recentBranches = (data?.recentBranches ?? []).flatMap((name) => {
+    const item = visibleRefsByName.get(name);
+    return item ? [item] : [];
+  });
+  const refGroups = [
+    ...(recentBranches.length ? [{ key: "recent", label: "gitHistory.recentBranches", Icon: GitBranch, branches: true, items: recentBranches }] : []),
+    ...REF_GROUPS.map(([prefix, label, Icon]) => {
+      const branches = prefix !== "refs/tags/";
+      const matches = visibleRefs?.filter((item) => item.name.startsWith(prefix)) ?? [];
+      return { key: prefix, label, Icon, branches, items: branches ? favoritesFirst(matches, favorites) : matches };
+    }),
+  ];
   function selectRef(value: string) {
     setReference(value);
     showPane("commits");
@@ -293,33 +333,41 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
                   {data.headBranch ? shortRef(data.headBranch) : t("git.detachedHead")}
                 </span>
               </button>
+              {favoriteError && <p className={styles.hint} role="alert">{t("gitRefs.favoriteError")}</p>}
               {query && visibleRefs?.length === 0 && <p className={styles.hint}>{t("gitHistory.noMatches")}</p>}
-              {REF_GROUPS.map(([prefix, label, Icon]) => {
-                const group = visibleRefs?.filter((item) => item.name.startsWith(prefix)) ?? [];
-                if (query && group.length === 0) return null;
-                return <details className={styles.refGroup} open key={prefix}>
-                  <summary><ChevronRight size={13} aria-hidden="true" />{t(label)}<span>{group.length}</span></summary>
-                  {group.map((item) => <div key={item.name} className={styles.refItem} data-active={refMenu?.item.name === item.name}>
+              {refGroups.map(({ key, label, Icon, branches, items }) => {
+                if (query && items.length === 0) return null;
+                const activeRef = refMenu?.group === key ? refMenu.item.name : undefined;
+                return <details className={styles.refGroup} open key={key}>
+                  <summary><ChevronRight size={13} aria-hidden="true" />{t(label)}<span>{items.length}</span></summary>
+                  {items.map((item) => <div key={item.name} className={styles.refItem} data-active={activeRef === item.name}>
                     <button type="button" className={styles.refRow} aria-pressed={selectedRef === item.name}
                       onClick={() => selectRef(item.name)} title={item.name} aria-haspopup="menu"
                       onContextMenu={(event) => {
                         event.preventDefault();
-                        openRefMenu({ item, trigger: event.currentTarget, x: event.clientX, y: event.clientY });
+                        openRefMenu({ item, group: key, trigger: event.currentTarget, x: event.clientX, y: event.clientY });
                       }}
                       onKeyDown={(event) => {
                         if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
                         event.preventDefault();
                         const { left, bottom } = event.currentTarget.getBoundingClientRect();
-                        openRefMenu({ item, trigger: event.currentTarget, x: left, y: bottom });
+                        openRefMenu({ item, group: key, trigger: event.currentTarget, x: left, y: bottom });
                       }}>
                       <Icon size={14} aria-hidden="true" />
                       <span className={styles.ellipsis}>{shortRef(item.name)}</span>
                       {item.name === data.headBranch && <span className={styles.current}>HEAD</span>}
                     </button>
-                    <button type="button" className={styles.refMore} aria-haspopup="menu" aria-expanded={refMenu?.item.name === item.name}
+                    {branches && <button type="button" className={styles.refFavorite} aria-pressed={favorites.has(item.name)}
+                      aria-disabled={favoritePending || undefined}
+                      aria-label={t("gitRefs.favorite", { branch: shortRef(item.name) })}
+                      title={t(favorites.has(item.name) ? "gitRefs.unfavorite" : "gitRefs.favorite", { branch: shortRef(item.name) })}
+                      onClick={() => void toggleFavorite(item.name)}>
+                      <Star size={14} aria-hidden="true" />
+                    </button>}
+                    <button type="button" className={styles.refMore} aria-haspopup="menu" aria-expanded={activeRef === item.name}
                       aria-label={t("gitRefs.actions", { branch: shortRef(item.name) })} onClick={(event) => {
                         const { left, bottom } = event.currentTarget.getBoundingClientRect();
-                        openRefMenu({ item, trigger: event.currentTarget, x: left, y: bottom });
+                        openRefMenu({ item, group: key, trigger: event.currentTarget, x: left, y: bottom });
                       }}>
                       <MoreHorizontal size={14} aria-hidden="true" />
                     </button>

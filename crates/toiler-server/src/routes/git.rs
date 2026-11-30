@@ -272,12 +272,69 @@ pub async fn resolve_conflict(
     .await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryRefs {
+    #[serde(flatten)]
+    refs: gitsvc::history::Refs,
+    favorite_branches: Vec<String>,
+    recent_branches: Vec<String>,
+}
+
 pub async fn history_refs(
     State(state): State<AppState>,
     _trusted: Trusted,
     Query(query): Query<CwdQuery>,
 ) -> Response {
-    in_history_repository(state, query.cwd, gitsvc::history::refs).await
+    let projects = state.projects().clone();
+    in_history_repository(state, query.cwd, move |root| {
+        let refs = gitsvc::history::refs(root)?;
+        let mut favorite_branches = projects
+            .favorite_git_branches(root)
+            .map_err(favorite_error)?;
+        favorite_branches.retain(|name| refs.has_branch(name));
+        let recent_branches = refs.recent_branches(root);
+        Ok(HistoryRefs {
+            refs,
+            favorite_branches,
+            recent_branches,
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct BranchFavoriteBody {
+    cwd: Option<String>,
+    #[serde(rename = "ref")]
+    reference: String,
+    favorite: bool,
+}
+
+pub async fn set_branch_favorite(
+    State(state): State<AppState>,
+    _trusted: Trusted,
+    Json(body): Json<BranchFavoriteBody>,
+) -> Response {
+    let projects = state.projects().clone();
+    in_history_repository(state, body.cwd, move |root| {
+        if !gitsvc::history::refs(root)?.has_branch(&body.reference) {
+            return Err(gitsvc::GitError {
+                message: "Branch not found".into(),
+            });
+        }
+        projects
+            .set_git_branch_favorite(root, &body.reference, body.favorite)
+            .map_err(favorite_error)?;
+        Ok(serde_json::json!({ "ok": true }))
+    })
+    .await
+}
+
+fn favorite_error(error: anyhow::Error) -> gitsvc::GitError {
+    gitsvc::GitError {
+        message: error.to_string(),
+    }
 }
 
 pub async fn history_page(

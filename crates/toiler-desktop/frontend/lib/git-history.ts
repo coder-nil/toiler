@@ -7,8 +7,15 @@ export interface GitHistoryRefs {
   repositoryRoot: string;
   headBranch: string | null;
   refs: GitHistoryRef[];
+  favoriteBranches: string[];
+  recentBranches: string[];
   remotes: string[];
   upstreams: Record<string, { remote: string; branch: string }>;
+}
+
+// 只调整收藏相对未收藏的位置，保留服务端给出的组内顺序。
+export function favoritesFirst(refs: GitHistoryRef[], favorites: ReadonlySet<string>) {
+  return [...refs].sort((a, b) => Number(favorites.has(b.name)) - Number(favorites.has(a.name)));
 }
 
 export const REF_ACTIONS = {

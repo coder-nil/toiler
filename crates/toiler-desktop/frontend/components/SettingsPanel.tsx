@@ -43,7 +43,8 @@ import {
 } from "@/lib/thinking-expansion-preference";
 import { APPLICATION_VERSION } from "@/lib/changelog";
 import { MCP_CATALOG, type McpCatalogEntry } from "@/lib/mcp-catalog";
-import { KEYBOARD_SHORTCUT_GROUPS, KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts";
+import { getShortcutDisplayCombos, KEYBOARD_SHORTCUT_GROUPS, KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts";
+import { isMacPlatform } from "@/lib/platform-key";
 import { ModelsConfig } from "./ModelsConfig";
 import { MobileAccessSettings } from "./MobileAccessSettings";
 import { PluginsConfig } from "./PluginsConfig";
@@ -213,6 +214,11 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
   const [mcpEditorLoading, setMcpEditorLoading] = useState(false);
   const [mcpEditorSaving, setMcpEditorSaving] = useState(false);
   const [mcpScope, setMcpScope] = useState<McpScope>("project");
+  const [isMac, setIsMac] = useState(false);
+
+  useEffect(() => {
+    setIsMac(isMacPlatform());
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -805,10 +811,10 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
                             <div key={shortcut.id} style={{ minHeight: 47, padding: "8px 0", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, borderBottom: "1px solid var(--border)" }}>
                               <span style={{ minWidth: 0, color: "var(--text)", fontSize: 12, lineHeight: 1.4 }}>
                                 {t(shortcut.labelKey)}
-                                {shortcut.noteKey && <span style={{ display: "block", marginTop: 2, color: "var(--text-dim)", fontSize: 10 }}>{t(shortcut.noteKey)}</span>}
+                                {shortcut.noteKey && <span style={{ display: "block", marginTop: 2, color: "var(--text-dim)", fontSize: 10 }}>{t(shortcut.noteKey, { primary: isMac ? "⌘" : "Ctrl", alt: isMac ? "⌥" : "Alt" })}</span>}
                               </span>
                               <span style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, flexWrap: "wrap", flexShrink: 0 }}>
-                                {shortcut.combos.map((combo, comboIndex) => (
+                                {getShortcutDisplayCombos(shortcut, isMac).map((combo, comboIndex) => (
                                   <span key={`${shortcut.id}-${comboIndex}`} style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
                                     {comboIndex > 0 && <span aria-hidden="true" style={{ marginRight: 2, color: "var(--text-dim)", fontSize: 10 }}>{t("settings.shortcutsOr")}</span>}
                                     {combo.map((key) => (

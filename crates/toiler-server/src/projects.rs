@@ -101,6 +101,11 @@ impl ProjectStore {
                key TEXT PRIMARY KEY,
                value TEXT NOT NULL,
                updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS git_branch_favorites (
+               repository_root TEXT NOT NULL,
+               ref_name TEXT NOT NULL,
+               PRIMARY KEY (repository_root, ref_name)
              );",
         )?;
         // 老库没有 starred 列 → 补上（pi 也是这么迁移的）
@@ -119,6 +124,36 @@ impl ProjectStore {
         }
         migrate_expanded_prefixes(&conn)?;
         Ok(conn)
+    }
+
+    pub(crate) fn favorite_git_branches(&self, root: &Path) -> Result<Vec<String>> {
+        let conn = self.open()?;
+        let mut stmt = conn.prepare(
+            "SELECT ref_name FROM git_branch_favorites WHERE repository_root = ? ORDER BY ref_name",
+        )?;
+        let rows = stmt.query_map([paths::simplified(&root.to_string_lossy())], |row| {
+            row.get(0)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn set_git_branch_favorite(
+        &self,
+        root: &Path,
+        name: &str,
+        favorite: bool,
+    ) -> Result<()> {
+        let conn = self.open()?;
+        let key = paths::simplified(&root.to_string_lossy());
+        conn.execute(
+            if favorite {
+                "INSERT OR IGNORE INTO git_branch_favorites (repository_root, ref_name) VALUES (?1, ?2)"
+            } else {
+                "DELETE FROM git_branch_favorites WHERE repository_root = ?1 AND ref_name = ?2"
+            },
+            rusqlite::params![key, name],
+        )?;
+        Ok(())
     }
 
     /// 全部项目（星标优先，其次按加入时间倒序）。

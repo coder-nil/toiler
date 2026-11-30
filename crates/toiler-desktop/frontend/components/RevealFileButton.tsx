@@ -3,11 +3,12 @@
 import { useState, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
 
-export function RevealFileButton({ filePath, sourceSessionId, className, style }: {
+export function RevealFileButton({ filePath, sourceSessionId, className, style, icon = "folder" }: {
   filePath: string;
   sourceSessionId?: string | null;
   className?: string;
   style?: CSSProperties;
+  icon?: "folder" | "arrow";
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -41,10 +42,16 @@ export function RevealFileButton({ filePath, sourceSessionId, className, style }
         }
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M20 13v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h3" />
-        <path d="M16 3h6v6M22 3l-9 9" />
-      </svg>
+      {icon === "arrow" ? (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 18 18 6M10 6h8v8" />
+        </svg>
+      ) : (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20 13v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h3" />
+          <path d="M16 3h6v6M22 3l-9 9" />
+        </svg>
+      )}
     </button>
   );
 }

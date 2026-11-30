@@ -62,6 +62,72 @@ pub(crate) struct Refs {
     upstreams: std::collections::BTreeMap<String, Upstream>,
 }
 
+impl Refs {
+    pub(crate) fn recent_branches(&self, root: &Path) -> Vec<String> {
+        let candidates: std::collections::HashSet<_> = self
+            .refs
+            .iter()
+            .filter_map(|item| item.name.strip_prefix(REF_PREFIXES[0]).map(str::to_owned))
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+
+        // 用分支 reflog 而非提交时间：快进、重置等操作也可能把分支指向旧提交。
+        // 只走本地分支日志，避免把自动 fetch 更新的远程跟踪引用算成用户活动。
+        let args = [
+            "log",
+            "-g",
+            "--branches",
+            "--no-patch",
+            "--no-notes",
+            "--no-show-signature",
+            "--no-color",
+            "--date=raw",
+            "--format=%gD",
+            "--",
+        ];
+        read_git_stdout(
+            root,
+            &history_args(&args),
+            STATUS_TIMEOUT,
+            &read_only_env(),
+            move |stdout| {
+                let limit = candidates.len().min(5);
+                let mut candidates = candidates;
+                let mut reader = BufReader::new(stdout);
+                let mut recent = Vec::with_capacity(limit);
+                let mut line = Vec::new();
+                while recent.len() < limit {
+                    line.clear();
+                    if reader
+                        .read_until(b'\n', &mut line)
+                        .map_err(|e| err(e.to_string()))?
+                        == 0
+                    {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&line);
+                    if let Some((name, _)) = text.split_once("@{") {
+                        if candidates.remove(name) {
+                            recent.push(format!("{}{name}", REF_PREFIXES[0]));
+                        }
+                    }
+                }
+                // 正常读完管道，避免找到足够分支后 Git 因断管而退出失败。
+                io::copy(&mut reader, &mut io::sink()).map_err(|e| err(e.to_string()))?;
+                Ok(recent)
+            },
+        )
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn has_branch(&self, name: &str) -> bool {
+        (name.starts_with(REF_PREFIXES[0]) || name.starts_with(REF_PREFIXES[1]))
+            && self.refs.iter().any(|item| item.name == name)
+    }
+}
+
 #[derive(Serialize)]
 struct Upstream {
     remote: String,

@@ -110,6 +110,12 @@ impl BootOptions {
 ///
 /// 这是唯一一处创建会话根的地方：桌面壳与 CLI 都走它，避免两边各建一次。
 pub fn prepare_state(options: &BootOptions) -> Result<AppState> {
+    // 共享目录不依赖 pi 是否安装，也不随 Toiler 专属目录覆盖项改变。
+    let user_skills = crate::paths::user_skills_dir();
+    if let Err(error) = std::fs::create_dir_all(&user_skills) {
+        tracing::warn!(path = %user_skills.display(), "创建共享技能目录失败（继续启动）：{error}");
+    }
+
     // 首次启动：把 pi 的配置与会话复制一份到 `~/.agents/toiler/`。
     //
     // 必须在载入 models.json 之前做 —— 否则第一次启动会读到空的配置目录，
@@ -205,16 +211,68 @@ mod tests {
     }
 
     #[test]
-    fn prepare_state_creates_sessions_root() {
-        let dir = std::env::temp_dir().join(format!("toiler-boot-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let options = BootOptions {
-            sessions_root: dir.clone(),
-            default_cwd: Some("/tmp".into()),
-        };
-        let state = prepare_state(&options).expect("准备 state");
-        assert!(dir.is_dir(), "会话根应被创建");
-        assert_eq!(state.default_cwd(), Path::new("/tmp"));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn prepare_state_creates_directories_and_loads_global_skill() {
+        // 独立进程模拟首次启动，覆盖主目录与应用数据，不修改并行测试的环境。
+        const FIXTURE_HOME: &str = "TOILER_TEST_BOOT_FIXTURE_HOME";
+        if let Some(home) = std::env::var_os(FIXTURE_HOME) {
+            let home = PathBuf::from(home);
+            let options = BootOptions {
+                sessions_root: home.join("separate-sessions"),
+                default_cwd: Some(home.join("project")),
+            };
+            std::fs::create_dir_all(options.default_cwd.as_ref().unwrap()).unwrap();
+            let user_skills = home.join(".agents/skills");
+            assert_eq!(crate::paths::home_dir(), home);
+            assert!(!user_skills.exists());
+            let state = prepare_state(&options).expect("准备 state");
+            assert!(options.sessions_root.is_dir());
+            assert!(user_skills.is_dir());
+            assert_eq!(state.default_cwd(), options.default_cwd.as_ref().unwrap());
+
+            let skill_dir = user_skills.join("elk-query");
+            std::fs::create_dir(&skill_dir).unwrap();
+            let file = skill_dir.join("SKILL.MD");
+            std::fs::write(
+                &file,
+                "---\r\nname: elk-query\r\ndescription: 查询日志\r\n---\r\n日志技能\r\n",
+            )
+            .unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let found = runtime.block_on(crate::skills::load(state.default_cwd(), false));
+            let loaded = found.get("elk-query").expect("应发现全局技能");
+            assert_eq!(loaded.origin, crate::skills::Origin::User);
+            assert_eq!(Path::new(&loaded.skill.file_path), file);
+            return;
+        }
+
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("user profile");
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "boot::tests::prepare_state_creates_directories_and_loads_global_skill",
+            ])
+            .env(FIXTURE_HOME, &home)
+            .env_remove("AGENTS_HOME")
+            .env_remove("TOILER_AGENT_DIR")
+            .env("TOILER_HOME", fixture.path().join("app-data"))
+            .env("TOILER_MODELS", fixture.path().join("models.json"))
+            .env("PI_CODING_AGENT_DIR", fixture.path().join("missing-pi"));
+        #[cfg(windows)]
+        command.env_remove("HOME").env("USERPROFILE", &home);
+        #[cfg(not(windows))]
+        command.env("HOME", &home);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(home.join(".agents/skills/elk-query/SKILL.MD").is_file());
     }
 }

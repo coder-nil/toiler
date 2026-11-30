@@ -23,7 +23,7 @@ pub mod skills;
 pub mod unsupported;
 pub mod version_upgrade;
 
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 
 use crate::state::AppState;
@@ -211,6 +211,10 @@ pub fn router(state: AppState) -> Router {
             get(crate::routes::git::conflict_file).post(crate::routes::git::resolve_conflict),
         )
         .route("/api/git/refs", get(crate::routes::git::history_refs))
+        .route(
+            "/api/git/branch-favorite",
+            put(crate::routes::git::set_branch_favorite),
+        )
         .route("/api/git/history", get(crate::routes::git::history_page))
         .route("/api/git/commit", get(crate::routes::git::history_commit))
         .route(

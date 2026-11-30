@@ -3881,6 +3881,15 @@ async fn real_project_root_is_detected_for_a_git_checkout() {
 }
 
 fn history_fixture_git(sandbox: &Path, repo: &Path, args: &[&str]) -> String {
+    history_fixture_git_at(sandbox, repo, args, None)
+}
+
+fn history_fixture_git_at(
+    sandbox: &Path,
+    repo: &Path,
+    args: &[&str],
+    date: Option<&str>,
+) -> String {
     let result = std::process::Command::new("git")
         .current_dir(repo)
         .args(["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"])
@@ -3891,6 +3900,7 @@ fn history_fixture_git(sandbox: &Path, repo: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
         .env("GIT_COMMITTER_NAME", "测试作者")
         .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .envs(date.map(|date| ("GIT_COMMITTER_DATE", date)))
         .output()
         .unwrap();
     assert!(
@@ -3982,6 +3992,56 @@ async fn git_push_preview_pins_the_destination_and_commit() {
     assert_eq!(new_branch["hasTrackingRef"], false);
     assert_eq!(new_branch["commits"][0]["hash"], new_tip);
     std::fs::remove_dir_all(sandbox).unwrap();
+}
+
+/// 「最近提交」按分支引用更新顺序去重，只使用本地分支且最多展示五条。
+#[tokio::test]
+async fn git_recent_branches_follow_local_reflog_activity() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let store = fixture.path().join("store");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    let git = |time, args: &[&str]| {
+        history_fixture_git_at(fixture.path(), &repo, args, Some(&format!("{time} +0000")))
+    };
+    git(1700000000, &["init", "-qb", "main"]);
+    git(1700000000, &["config", "core.logAllRefUpdates", "true"]);
+    let router = app_with_agent_dir(&store, &repo, Some(&store));
+    let uri = format!("/api/git/refs?cwd={}", url_encode(&repo.to_string_lossy()));
+    assert_eq!(
+        get(router.clone(), &uri).await.json()["recentBranches"],
+        json!([])
+    );
+
+    git(1700000001, &["commit", "--allow-empty", "-qm", "initial"]);
+    let initial = git(1700000001, &["rev-parse", "HEAD"]);
+    for (index, name) in ["a", "b", "c", "feature/d", "e", "f"]
+        .into_iter()
+        .enumerate()
+    {
+        git(1700000002 + index, &["branch", name]);
+    }
+    git(1700000020, &["commit", "--allow-empty", "-qm", "new"]);
+    git(1700000021, &["reset", "--hard", &initial]);
+    git(1700000022, &["branch", "-D", "e"]);
+    git(
+        1700000023,
+        &["update-ref", "refs/remotes/origin/test", "HEAD"],
+    );
+    git(1700000024, &["checkout", "-q", "a"]);
+    let reply = get(router, &uri).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(
+        reply.json()["recentBranches"],
+        json!([
+            "refs/heads/main",
+            "refs/heads/f",
+            "refs/heads/feature/d",
+            "refs/heads/c",
+            "refs/heads/b"
+        ])
+    );
 }
 
 /// 三栏历史面板依赖全名引用、第一父提交文件列表和完整的分支归属。
@@ -4179,6 +4239,82 @@ async fn git_history_lists_refs_and_reads_root_rename_and_merge_details() {
     let restricted = app_with_agent_dir(&store, &sub, Some(&store));
     let uri = format!("/api/git/refs?cwd={}", url_encode(&sub.to_string_lossy()));
     assert_eq!(get(restricted, &uri).await.status, StatusCode::FORBIDDEN);
+    std::fs::remove_dir_all(sandbox).unwrap();
+}
+
+/// Git 工作区分支栏从 refs 读取收藏，按仓库隔离并以完整引用名区分本地和远程分支。
+#[tokio::test]
+async fn git_branch_favorites_persist_per_repository() {
+    let sandbox = fixture_root("branch-favorites");
+    let repo = sandbox.join("repo");
+    let other = sandbox.join("other");
+    let sub = repo.join("sub");
+    let store = sandbox.join("store");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    for root in [&repo, &other] {
+        let git = |args: &[&str]| history_fixture_git(&sandbox, root, args);
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "init"]);
+        git(&["branch", "topic"]);
+        git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/topic",
+        ]);
+        git(&["tag", "topic"]);
+    }
+    let app = || app_with_agent_dir(&store, &sandbox, Some(&store));
+    let refs_uri =
+        |root: &Path| format!("/api/git/refs?cwd={}", url_encode(&root.to_string_lossy()));
+    let change = |router, name: &str, favorite| {
+        let body = json!({ "cwd": sub, "ref": name, "favorite": favorite }).to_string();
+        async move { call(router, "PUT", "/api/git/branch-favorite", Some(&body), &[]).await }
+    };
+    let local = "refs/heads/topic";
+    let remote = "refs/remotes/origin/topic";
+    assert_eq!(
+        get(app(), &refs_uri(&repo)).await.json()["favoriteBranches"],
+        json!([])
+    );
+    for name in [local, remote, local] {
+        let reply = change(app(), name, true).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    }
+    for name in [
+        "refs/tags/topic",
+        "refs/remotes/origin/HEAD",
+        "refs/heads/missing",
+    ] {
+        assert_eq!(
+            change(app(), name, true).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let restricted = app_with_agent_dir(&store, &sub, Some(&store));
+    assert_eq!(
+        change(restricted, local, false).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(app(), &refs_uri(&repo)).await.json()["favoriteBranches"],
+        json!([local, remote])
+    );
+    assert_eq!(
+        get(app(), &refs_uri(&other)).await.json()["favoriteBranches"],
+        json!([])
+    );
+    assert_eq!(change(app(), local, false).await.status, StatusCode::OK);
+    assert_eq!(
+        get(app(), &refs_uri(&sub)).await.json()["favoriteBranches"],
+        json!([remote])
+    );
+    assert_eq!(
+        history_fixture_git(&sandbox, &repo, &["symbolic-ref", "HEAD"]),
+        "refs/heads/main"
+    );
     std::fs::remove_dir_all(sandbox).unwrap();
 }
 

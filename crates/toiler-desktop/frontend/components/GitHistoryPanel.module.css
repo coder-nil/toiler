@@ -106,13 +106,16 @@
 .refGroup[open] summary svg { transform: rotate(90deg); }
 .refGroup .refRow { padding-left: 14px; min-width: 0; flex: 1; }
 .refItem { display: flex; align-items: stretch; min-width: 0; }
-.refMore { display: grid; place-items: center; flex: 0 0 23px; color: var(--text-muted); border-radius: var(--radius-xs); }
-.refMore:hover, .refItem[data-active="true"] .refMore { background: var(--bg-hover); color: var(--text); }
+.refMore, .refFavorite { display: grid; place-items: center; flex: 0 0 23px; color: var(--text-muted); border-radius: var(--radius-xs); }
+.refMore:hover, .refItem[data-active="true"] .refMore, .refFavorite:hover { background: var(--bg-hover); color: var(--text); }
+.refFavorite[aria-pressed="true"] { color: var(--accent); }
+.refFavorite[aria-pressed="true"] svg { fill: currentColor; }
+.refFavorite[aria-disabled="true"] { cursor: wait; }
 @media (hover: hover) and (pointer: fine) {
   .refItem:not(:hover, :focus-within, [data-active="true"]) .refMore { opacity: 0; }
 }
 .refGroup summary:hover, .refRow:hover { background: var(--bg-hover); }
-:is(.refRow, .refMore, button.commitGrid), :is(.refRow, .refMore, button.commitGrid) * {
+:is(.refRow, .refMore, .refFavorite, button.commitGrid), :is(.refRow, .refMore, .refFavorite, button.commitGrid) * {
   -webkit-user-select: none;
   user-select: none;
 }

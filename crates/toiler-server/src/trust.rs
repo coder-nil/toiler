@@ -132,7 +132,7 @@ pub fn requires_trust(cwd: &str) -> bool {
     {
         return true;
     }
-    let user_skills = paths::absolute(&paths::home_dir().join(".agents/skills"));
+    let user_skills = paths::absolute(&paths::user_skills_dir());
     let mut dir = paths::absolute(Path::new(cwd));
     loop {
         let candidate = dir.join(".agents/skills");

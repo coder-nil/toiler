@@ -56,10 +56,15 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// `$HOME`；没有就退化成 `/`。
+/// Windows 桌面从资源管理器启动时通常没有 `HOME`，应使用系统用户配置文件。
+/// Unix 保持 `$HOME`；无法确定主目录时才回退到 `/`。
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    #[cfg(windows)]
+    let home = std::env::home_dir();
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+
+    home.filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -84,6 +89,11 @@ pub fn agents_home() -> PathBuf {
         }
     }
     home_dir().join(".agents")
+}
+
+/// 共享技能目录。启动时创建，技能面板和提示词扫描使用同一个位置。
+pub(crate) fn user_skills_dir() -> PathBuf {
+    agents_home().join("skills")
 }
 
 /// toiler 专属根：`$TOILER_HOME` > `$TOILER_AGENT_DIR` > `<agentsHome>/toiler`。

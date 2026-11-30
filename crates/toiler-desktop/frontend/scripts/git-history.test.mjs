@@ -4,9 +4,18 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { historyFilterParams, layoutGitHistory, shortRef } = await jiti.import("../lib/git-history.ts");
+const { favoritesFirst, historyFilterParams, layoutGitHistory, shortRef } = await jiti.import("../lib/git-history.ts");
 const { getGitHistoryRefsDefaultWidth, getGitHistoryRefsMaxWidth } = await jiti.import("../lib/panel-layout.ts");
 const commit = (hash, ...parents) => ({ hash, parents });
+
+test("收藏分支排在组内前面，收藏和未收藏各自保留原顺序", () => {
+  const names = ["a", "b", "c", "d"].map((name) => `refs/heads/${name}`);
+  const refs = names.map((name) => ({ name, commit: null }));
+  const favorites = new Set([names[3], names[1], "refs/remotes/origin/c"]);
+  assert.deepEqual(favoritesFirst(refs, favorites).map(({ name }) => name), [names[1], names[3], names[0], names[2]]);
+  assert.deepEqual(refs.map(({ name }) => name), names);
+  assert.deepEqual(favoritesFirst(refs, new Set()), refs);
+});
 
 test("合并的两条线在共同祖先汇合，翻页不移动已有节点", () => {
   const history = [commit("merge", "main", "feature"), commit("feature", "base"), commit("main", "base"), commit("base")];
@@ -49,6 +58,12 @@ test("分支栏保留原有默认宽度，并根据历史区宽度限制拖动�
   assert.equal(getGitHistoryRefsMaxWidth(900), 371);
   assert.equal(getGitHistoryRefsMaxWidth(1600), 480);
   assert.equal(getGitHistoryRefsMaxWidth(679), 480);
+});
+
+test("最近提交与其他分支共用行菜单，展开状态区分所在分组", async () => {
+  const component = await readFile(new URL("../components/GitHistoryPanel.tsx", import.meta.url), "utf8");
+  assert.match(component, /const refGroups = \[[\s\S]*?key: "recent"[^\n]*items: recentBranches[\s\S]*?\.\.\.REF_GROUPS\.map/);
+  assert.match(component, /refGroups\.map\([\s\S]*?refMenu\?\.group === key[\s\S]*?items\.map\([\s\S]*?onContextMenu=[\s\S]*?openRefMenu\(\{ item, group: key[\s\S]*?aria-expanded=\{activeRef === item\.name\}/);
 });
 
 test("分隔条位于分支栏与提交记录之间，窄屏标签页不显示分隔条", async () => {

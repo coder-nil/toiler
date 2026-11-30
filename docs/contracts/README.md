@@ -340,6 +340,7 @@ qoder-cn 的同进程回环转发方式：`POST /reasoning-summary/{token}/v1/re
 - 同名技能：**项目与用户之间合并**（同名也各留一条，项目在前）。pi 是全局按 name 去重，
   项目版本会把用户版本顶掉 —— 这里刻意不同。同一个文件被扫到两次才按 `filePath` 去重。
 - `sourceInfo` 决定前端的组：`user` → Global，`project` → Project；两者都没有时落到 Other。
+- `SKILL.md` 的文件名大小写不敏感（如 `SKILL.MD`），返回的 `filePath` 保留磁盘上的实际拼写。
 - `SKILL.md` **缺 `description`** 会被直接丢弃且**不产生诊断**（pi 与 toiler 一致），
   “技能写好了却不显示”先查 frontmatter（如新建的 `k8s-deploy` 曾因此消失）。
 - 这份列表与系统提示词的 `<skills>` 段**共享同一份扫描结果**
@@ -353,7 +354,7 @@ qoder-cn 的同进程回环转发方式：`POST /reasoning-summary/{token}/v1/re
 | 来源 | 扫描范围 | `scope` |
 |---|---|---|
 | 项目 | **`$project/.agents/skills` 一层**。`$project` = 从 `cwd` 向上最近的 git 仓库根；不在 git 里就是 `cwd` 本身（跳过 `~/.agents/skills`） | `project` |
-| 用户 | `~/.agents/skills` | `user` |
+| 用户 | `~/.agents/skills`（Windows：`%USERPROFILE%\.agents\skills`；`AGENTS_HOME` 可覆盖 `.agents` 根） | `user` |
 
 **不扫** `~/.pi/agent/skills`（pi 的 agent 目录）与 `~/.agents/toiler/skills`：
 技能目录只有一处约定，用户不必猜自己的技能为什么在一个地方生效、换个 agent 目录
@@ -637,12 +638,13 @@ Qoder CN 使用相同响应外形，但模型定义来自官方 `model/list`，�
 | `POST /api/models-config/test` | ✅ | 真跑一次补全 → `{ok,latencyMs,status,responseText}` |
 | `GET /api/models-config/catalog` | ⚠️ | models.dev 目录已砍，返回空表 + `note` |
 | `GET /api/git?cwd=` | ✅ | 分支/上游/增删/未跟踪/凭据类型/进行中的操作；`tags` 是 toiler 追加的字段（见差异 22） |
-| `POST /api/git` | ✅ | pi 的 20 个动作（含 `merge_branch`、`*_remote_branch`、`*_branch`）+ toiler 追加的 `create_tag` / `delete_tag` / `push_tag` / `push_tags`（见差异 22、23），返回操作后的状态 |
+| `POST /api/git` | ✅ | pi 的 20 个动作（含 `merge_branch`、`*_remote_branch`、`*_branch`）+ toiler 追加的 `create_tag` / `delete_tag` / `push_tag` / `push_tags`（见差异 22、23），返回操作后的状态。`commit` 在仓库锁内拒绝未解决冲突或正在进行的 Git 操作，获取已配置的上游分支后才提交；只自动快进，不自动搁置、合并分叉或变基。检查或快进失败时不创建用户提交。没有上游的分支仍可本地提交。手填凭据只有 `credentialRemote` 匹配实际获取 URL 才使用，否则取该 URL 的已存凭据或交给 Git 凭据助手。 |
 | `GET /api/git/status?cwd=` | ✅ | `{isGitRepository,repositoryRoot,files[],additions,deletions}` |
 | `GET /api/git/diff?cwd=&path=` | ✅ | `{supported,status?,patch?}`；未跟踪文件会合成补丁 |
 | `GET /api/git/conflict?cwd=&path=` / `POST /api/git/conflict` | ✅ | Toiler 扩展，限授权仓库中正在进行的普通合并。Git 状态的 `mergeConflicts` 列出索引中未合并的仓库相对路径；GET 返回 `{local,result,incoming,token,markerSize,diff3}`，左右取索引 stage 2/3，中间取工作树，缺失为 `null`。`diff3` 是用 stage 1/2/3 重放的只读参考，包含冲突块的共同祖先；缺少可用祖先或无法重放时为 `null`。前端仅用内容和边界能配对的块提出简单合并，不替换工作树。POST 接收 `{cwd,path,token,resolution:{kind:"text",content} 或 {kind:"delete"}}`，在仓库锁内校验版本并暂存单个文件，成功返回更新后的 Git 状态，不提交或推送。文本限 256 KiB、UTF-8，拒绝残留 Git 冲突标记；删除仅适用于冲突一方已删除的文件。 |
 | `GET /api/git/workspace-diff?cwd=&scope=&path=&hash=&oldPath=` | ✅ | Toiler 扩展：`{patch,oversized}`。`scope=unstaged` 比较工作区与暂存区（含未跟踪文本）；`staged` 比较暂存区与 HEAD；两者使用仓库内绝对 `path`。`scope=commit` 使用完整 `hash`、仓库相对 `path` 与可选重命名前 `oldPath`，与第一父提交（或空树）比较，不读取工作区文件。补丁超 256 KiB 时返回空补丁并设置 `oversized:true`。 |
-| `GET /api/git/refs?cwd=` | ✅ | Toiler 扩展：`{repositoryRoot,headBranch,refs:[{name,commit}],remotes:string[],upstreams:{[ref]:{remote,branch}}}`；`headBranch` 和引用名使用全名，脱离 HEAD 时前者为 `null`。`upstreams` 以本地分支全名为键，`branch` 为远端分支短名。忽略远程符号别名；无法直接装饰到提交的引用其 `commit` 为 `null` |
+| `GET /api/git/refs?cwd=` | ✅ | Toiler 扩展：`{repositoryRoot,headBranch,refs:[{name,commit}],favoriteBranches:string[],recentBranches:string[],remotes:string[],upstreams:{[ref]:{remote,branch}}}`；`headBranch` 和引用名使用全名，脱离 HEAD 时前者为 `null`。`upstreams` 以本地分支全名为键，`branch` 为远端分支短名。忽略远程符号别名；无法直接装饰到提交的引用其 `commit` 为 `null`。`recentBranches` 依据本地分支引用日志从新到旧列出最多 5 个不同的分支全名，涵盖提交、合并、重置等引用更新；不计仅切换分支或远程跟踪引用的更新，没有日志时为空数组。 |
+| `PUT /api/git/branch-favorite` | ✅ | Toiler 扩展：`{cwd,ref,favorite}` → `{ok:true}`。`ref` 必须是授权仓库中存在的完整本地或远程跟踪分支名，不接受标签或符号别名。收藏按仓库根和分支全名存入 `work.sqlite`，不修改 Git；`GET /api/git/refs` 的 `favoriteBranches` 只列当前存在的收藏分支。 |
 | `POST /api/git/ref-action` | ✅ | Toiler 扩展：`{cwd,ref,action,…}` → `{ok:true}`。只接收完整引用名；`checkout` 支持三类引用（标签检出为分离 HEAD），`create_branch`（`newBranch`）从本地或远程分支创建并检出，`merge`（`expectedBranch` 为当前分支全名）合并到仍在检出的目标，`update` 只对有上游的本地分支做快进更新，`push`（`remote`,`targetBranch`）非强制推送本地分支并设置上游，`rename`（`newBranch`）仅限本地。侧栏与历史列表的 `delete` 只删除指定引用：本地分支默认检查合并状态，仅本地分支允许显式 `force:true`，正在检出的分支仍拒绝删除，不会移除工作树；远程分支按选中远程与分支名删除（以本地跟踪提交为租约），保留同名本地分支；本地标签不影响远程。`push_tag` 只向 `origin` 推送选中标签。远程操作复用真实远端的已存凭据。 |
 | `GET /api/git/history?cwd=&ref=&start=&offset=` | ✅ | Toiler 扩展：`{start,commits:[{hash,parents,subject,author,isOwnAuthor,authoredAt}],nextOffset}`；`isOwnAuthor` 由服务端按当前工作树生效的 Git `user.email` 与提交作者邮箱匹配，缺少配置时为 `false`；列表不返回邮箱。默认 `HEAD`，也接受本地分支、远程分支和标签全名。按拓扑顺序每页至多 100 条；续页传回首屏的 `start` 和上页的 `nextOffset`，到尾部为 `null`。可选 `commitId`（8 位十六进制前缀）、`subject` 和 `author`（不区分大小写的子串）、`from`（含）与 `before`（不含，均为 Unix 秒，比较作者时间 `authoredAt`）；条件为交集，分页偏移按匹配项计算，续页需传相同的条件 |
 | `GET /api/git/push-preview?cwd=&offset=&token=` | ✅ | Toiler 扩展：仅比较本地引用，不联网，返回 `{branch,remote,targetBranch,token,hasTrackingRef,usesPanelCredential,commits,nextOffset}`。远程依次采用 `branch.<name>.pushRemote`、`remote.pushDefault`、上游远程，再回退到 `origin` 或唯一远程；上游在所选远程上时沿用其分支名，否则用本地同名分支。每页至多 100 条，没有跟踪引用时列本地分支历史。续页须带首屏 `token`。`POST /api/git` 的 `push` 带 `previewToken` 时在仓库锁内重新校验分支、HEAD、远程目标及本地跟踪基准，使用预览的提交哈希非强制推送单一分支，不推送标签或子模块；不带 token 的旧调用行为不变。 |

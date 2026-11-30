@@ -64,7 +64,9 @@ use std::sync::Arc;
 
 use rpi_harness::skills::{load_skills, SkillDiagnostic};
 use rpi_harness::types::Skill;
-use rpi_tools::{ExecutionEnv, OsExecutionEnv};
+use rpi_tools::ExecutionEnv;
+
+mod fs;
 
 use crate::paths;
 
@@ -132,7 +134,7 @@ impl Skills {
 /// 诊断，而「没装过项目技能」是常态，不该在界面上报 warning。
 pub fn dirs(cwd: &Path, trusted: bool) -> Vec<SkillDir> {
     let mut out = Vec::new();
-    let user_agents = paths::agents_home().join("skills");
+    let user_agents = paths::user_skills_dir();
 
     if trusted {
         // 只认**项目根**这一层：`$project/.agents/skills`。
@@ -181,7 +183,7 @@ pub async fn load(cwd: &Path, trusted: bool) -> Skills {
 }
 
 async fn load_dirs(cwd: &Path, dirs: Vec<SkillDir>) -> Skills {
-    let env: Arc<dyn ExecutionEnv> = Arc::new(OsExecutionEnv::with_cwd(cwd.to_path_buf()));
+    let env: Arc<dyn ExecutionEnv> = Arc::new(fs::SkillEnvironment::new(cwd));
     // 只按文件路径去重：同名技能是要保留两份的（项目版 + 全局版）。
     let mut seen_paths: HashSet<String> = HashSet::new();
     let mut out = Skills::default();
@@ -243,7 +245,7 @@ mod tests {
         // 不扫 `~/.pi/agent/skills`、也不扫 `~/.agents/toiler/skills`：
         // 技能目录只有一处约定，用户不必猜自己的技能为何有时不生效。
         let cwd = std::env::temp_dir().join(format!("toiler-skill-dirs-{}", std::process::id()));
-        let user_skills = paths::agents_home().join("skills");
+        let user_skills = paths::user_skills_dir();
 
         // 未信任时只剩用户级目录（若它存在），绝不会有项目那一份。
         let untrusted = dirs(&cwd, false);

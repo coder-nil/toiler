@@ -115,7 +115,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const [tagMessage, setTagMessage] = useState("");
   const [confirmingDeleteTag, setConfirmingDeleteTag] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [checkedUpdate, setCheckedUpdate] = useState(false);
   const [desktop, setDesktop] = useState(false);
   // 首帧服务端渲染没有 `navigator`，先用 linux 文案占位，挂载后立刻改成真实平台。
   // 这段只在 git 不可用时的安装提示里用到，改文案不会影响布局。
@@ -182,17 +181,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
 
   useEffect(() => { void refresh().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }, [refresh, historyMutation]);
 
-  // When the panel opens and there are remote updates (behind > 0), show a gentle reminder.
-  useEffect(() => {
-    if (!summary || !summary.upstream || summary.behind <= 0) {
-      setCheckedUpdate(false);
-      return;
-    }
-    // Only remind once per panel open session.
-    if (checkedUpdate) return;
-    setCheckedUpdate(true);
-  }, [summary, checkedUpdate]);
-
   const run = useCallback(async (
     action: GitAction | "commit_and_push",
     extra: Record<string, unknown> = {},
@@ -203,10 +191,15 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     const firstAction = action === "commit_and_push" ? "commit" : action;
     const request = async (gitAction: GitAction, payload: Record<string, unknown> = {}) => {
       const credentialKind = summary?.credentialKind;
-      const credential = isRemoteAction(gitAction) && draft?.secret && draft.secret !== SAVED_CREDENTIAL_MASK && (credentialKind === "https" || credentialKind === "ssh")
+      const canUsePanelCredential = isRemoteAction(gitAction) || (gitAction === "commit" && Boolean(summary?.remote));
+      const credential = canUsePanelCredential && draft?.secret && draft.secret !== SAVED_CREDENTIAL_MASK && (credentialKind === "https" || credentialKind === "ssh")
         ? { kind: credentialKind, secret: draft.secret, ...(credentialKind === "https" ? { username: draft.username } : {}) }
         : undefined;
-      const res = await fetch("/api/git", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd, action: gitAction, ...payload, ...(credential && draft ? { credential, rememberCredential: draft.rememberCredential } : {}) }) });
+      const credentials = credential && draft ? {
+        credential, rememberCredential: draft.rememberCredential,
+        ...(gitAction === "commit" ? { credentialRemote: summary?.remote } : {}),
+      } : {};
+      const res = await fetch("/api/git", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd, action: gitAction, ...payload, ...credentials }) });
       return readApiJson<GitSummary>(res, { hint: t("git.serverErrorHint") });
     };
     try {
@@ -238,10 +231,8 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
       if (!(action === "push" && extra.previewToken)) {
         setError(detail);
         const current = await refresh().catch(() => undefined);
-        if (action === "pull" && current?.operation === "merge" && current.mergeConflicts?.length) {
-          setError(null);
-          onChanged();
-        }
+        if (firstAction === "commit" || action === "pull") onChanged();
+        if (action === "pull" && current?.operation === "merge" && current.mergeConflicts?.length) setError(null);
       }
       return detail;
     } finally {
@@ -249,7 +240,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     }
     onChanged();
     return null;
-  }, [cwd, onChanged, refresh, rememberCredential, secret, summary?.credentialKind, t, username]);
+  }, [cwd, onChanged, refresh, rememberCredential, secret, summary?.credentialKind, summary?.remote, t, username]);
 
   const confirmPush = async (preview: GitPushPreview) => {
     const error = await run("push", { previewToken: preview.token }, preview.usesPanelCredential ? undefined : null);
@@ -258,7 +249,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   };
 
   const pull = (rebase: boolean, draft?: CredentialDraft) => {
-    setCheckedUpdate(true);
     void run("pull", { rebase }, draft);
   };
 
@@ -385,7 +375,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   // changes (untracked files are never discarded and stay out of this set).
   const hasDiscardableChanges = unstaged.some((file) => file.status !== "untracked");
   const conflictCount = mergeConflicts?.length ?? summary?.changes.files.filter((file) => file.status === "conflict").length ?? 0;
-  const canCommit = Boolean(message.trim()) && staged.length > 0 && conflictCount === 0 && summary?.operation !== "merge";
+  const canCommit = Boolean(message.trim()) && staged.length > 0 && conflictCount === 0 && !summary?.operation;
   const disabled = busy !== null;
 
   function closeConflict() {
@@ -500,7 +490,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
               {summary.credentialKind === "none" && summary.remote?.startsWith("git://") && <div className="git-hint" style={{ marginBottom: 10 }}>{t("git.nativeProtocolAnonymous")}</div>}
               <div className="git-actions-row"><ActionButton label={t("git.fetch")} action="fetch" busy={busy} onClick={() => void run("fetch")} /><ActionButton label={t(pullRebase ? "git.pullRebase" : "git.pullMerge")} action="pull" busy={busy} onClick={requestPull} /><ActionButton label={t("git.push")} action="push" busy={busy} onClick={() => setPushPrompt({ cwd, committed: false })} /><label className="git-check"><input type="checkbox" checked={pullRebase} onChange={(event) => setPullRebase(event.target.checked)} disabled={disabled} /> {t("git.rebaseWhenPulling")}</label></div>
             </div>
-            {summary.upstream && summary.behind > 0 && !checkedUpdate && (
+            {summary.upstream && summary.behind > 0 && !summary.operation && (
               <div className="git-note">
                 <span className="git-note-text">{t("git.availableUpdate", { count: summary.behind })}</span>
                 <ActionButton label={t("git.updateNow")} action="pull" busy={busy} onClick={requestPull} />
@@ -529,6 +519,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
             <div className="git-section">
               <SectionTitle title={t("git.commit")} />
               <textarea className="git-textarea" value={message} onChange={(event) => setMessage(event.target.value)} placeholder={t("git.commitMessage")} disabled={disabled} rows={6} />
+              {(busy === "commit" || busy === "commit_and_push") && <div className="git-hint" role="status">{t("git.checkingBeforeCommit")}</div>}
               <div className="git-commit-actions">
                 <ActionButton label={t("git.summarizeCommit")} action="summarize" busy={busy} disabled={staged.length === 0 || conflictCount > 0} title={t("git.summarizeCommitTitle")} onClick={() => void summarizeCommitMessage()} />
                 <ActionButton label={t("git.commit")} action="commit" busy={busy} disabled={!canCommit} onClick={() => void run("commit", { message })} />

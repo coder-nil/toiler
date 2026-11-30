@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderPlus, GitBranch, GitCommitHorizontal, MessageSquare, PanelLeftClose, Pencil, Plus, RotateCw, Search, Speech, Star, Trash2, WandSparkles, X, Check, LoaderCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderPlus, GitBranch, GitCommitHorizontal, GitGraph, MessageSquare, PanelLeftClose, Pencil, Plus, RotateCw, Search, Speech, Star, Trash2, WandSparkles, X, Check, LoaderCircle } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import type { AppUpdateResponse } from "@/lib/api-types";
 import { loadExplorerOpen, saveExplorerOpen } from "@/lib/file-explorer-state";
@@ -1819,12 +1819,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-selected)"; }}
                 onMouseLeave={(event) => { event.currentTarget.style.background = gitPanelOpen ? "var(--bg-selected)" : "transparent"; }}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="6" cy="6" r="3" />
-                  <circle cx="18" cy="18" r="3" />
-                  <path d="M6 9v6a3 3 0 0 0 3 3h6" />
-                  <path d="M18 15V9a3 3 0 0 0-3-3H9" />
-                </svg>
+                <GitGraph size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
               </button>
               )}
               </div>
@@ -2153,7 +2148,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   title={t("gitWorkspace.title")}
                   pressed={gitPanelOpen}
                 >
-                  <GitBranch size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                  <GitGraph size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
                 </ToolbarIconButton>
               )}
             </div>

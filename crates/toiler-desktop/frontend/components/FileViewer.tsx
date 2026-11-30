@@ -611,7 +611,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
           />
           {watching ? "live" : "static"}
         </span>
-        <RevealFileButton filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />
+        <RevealFileButton icon="arrow" filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />
       </div>
       <div
         style={{
@@ -781,7 +781,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
           />
           {watching ? "live" : "static"}
         </span>
-        <RevealFileButton filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />
+        <RevealFileButton icon="arrow" filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />
       </div>
       <div
         style={{
@@ -949,7 +949,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }:
         </span>
         <span style={{ marginLeft: "auto" }}>{ext === "docx" ? "docx preview" : "pdf"}</span>
         {size != null && <span>{formatSize(size)}</span>}
-        <RevealFileButton filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />
+        <RevealFileButton icon="arrow" filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />
         <span
           title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
           style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)", flexShrink: 0 }}
@@ -1898,7 +1898,7 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <RevealFileButton filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />}
+          {!isDeletedDiff && <RevealFileButton icon="arrow" filePath={filePath} sourceSessionId={sourceSessionId} className="file-viewer-icon-button" />}
         </div>
       </div>
 
