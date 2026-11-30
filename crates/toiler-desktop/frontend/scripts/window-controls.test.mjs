@@ -86,6 +86,14 @@ test("右侧栏开关时由窗口最右侧顶栏避让控制按钮", async () =>
   assert.ok(header.includes('onClick={() => setRightPanelOpen(false)}'), "收起键必须与标签条一起避让");
 });
 
+test("原先展开的文件面板进入 Git 工作区后不再占用窗口按钮避让区", async () => {
+  const shell = await readFile(new URL("../components/AppShell.tsx", import.meta.url), "utf8");
+  const workspace = await readFile(new URL("../components/GitWorkspace.tsx", import.meta.url), "utf8");
+  assert.match(shell, /const filePanelVisible = rightPanelOpen && !gitWorkspace;/);
+  assert.match(shell, /id="file-panel"\s+className=\{`right-panel-container\$\{filePanelVisible \? " right-panel-open" : " right-panel-closed"\}/);
+  assert.match(workspace, /<header className=\{`app-chrome app-topbar /);
+});
+
 test("文件预览标题栏空白可拖动，文件标签与操作按钮保持可点击", async () => {
   const shell = await readFile(new URL("../components/AppShell.tsx", import.meta.url), "utf8");
   const header = shell.slice(shell.indexOf('{/* Right panel tab bar */}'), shell.indexOf('{/* Only the active panel body'));

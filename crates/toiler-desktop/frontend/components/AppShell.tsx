@@ -1925,11 +1925,11 @@ export function AppShell() {
         />
       )}
 
-      {/* 保持聊天树挂载并保留尺寸，让会话、草稿、滚动和正在运行的会话不受切换影响。 */}
+      {/* 保留聊天的挂载和尺寸。整层透明，避免用量按钮等显式设为可见的子元素盖住 Git 界面。 */}
       <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, position: "relative" }}>
         <div inert={Boolean(gitWorkspace)} aria-hidden={gitWorkspace ? true : undefined}
           style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden",
-            ...(gitWorkspace ? { position: "absolute", inset: 0, visibility: "hidden", pointerEvents: "none" } : {}) }}>
+            ...(gitWorkspace ? { position: "absolute", inset: 0, opacity: 0, pointerEvents: "none" } : {}) }}>
         {/* Top bar keeps the sidebar opener available after the sidebar is hidden. */}
         <div
           ref={topBarRef}
@@ -2389,7 +2389,7 @@ export function AppShell() {
       <div
         ref={rightPanelResizer.panelRef}
         id="file-panel"
-        className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
+        className={`right-panel-container${filePanelVisible ? " right-panel-open" : " right-panel-closed"}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
         style={{
           "--right-panel-width": `${rightPanelResizer.width}px`,
           display: gitWorkspace ? "none" : "flex",

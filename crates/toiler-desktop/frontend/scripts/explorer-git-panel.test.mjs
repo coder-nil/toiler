@@ -41,10 +41,15 @@ test("侧栏项目和子仓库入口打开同一个 Git 工作区，不替换文
   assert.doesNotMatch(explorer, /<GitPanel\b|hidden=\{gitPanelOpen\}|openUploadPicker/);
 });
 
-test("Git 工作区隐藏但不卸载聊天，保留返回入口并刷新侧栏", () => {
-  assert.match(shell, /inert=\{Boolean\(gitWorkspace\)\}[\s\S]*?<ChatWindow[\s\S]*?\{gitWorkspace && <GitWorkspace/);
-  assert.match(shell, /const filePanelVisible = rightPanelOpen && !gitWorkspace/);
+test("Git 工作区整层隐藏聊天，保留聊天布局及返回入口", () => {
+  const chat = shell.match(/<div inert=\{Boolean\(gitWorkspace\)\}[\s\S]*?(?=\{gitWorkspace && <GitWorkspace)/)?.[0];
+  assert.ok(chat);
+  assert.match(chat, /gitWorkspace \? \{ position: "absolute", inset: 0, opacity: 0, pointerEvents: "none" \}/);
+  assert.match(chat, /<ChatWindow\b/);
   assert.match(workspace, /onClick=\{onClose\}[\s\S]*?gitWorkspace\.back/);
+});
+
+test("Git 工作区复用差异区并刷新侧栏", () => {
   assert.match(workspace, /refreshTarget=\{refreshTarget\}/);
   assert.match(panel, /refreshTarget && createPortal\([\s\S]*?t\("git\.refreshStatus"\)[\s\S]*?refreshTarget,/);
   assert.match(shell, /const refreshAfterGitChange = useCallback\(\(\) => \{\s*handleExplorerRefresh\(\);\s*setGitWorkspaceRefreshKey/);
