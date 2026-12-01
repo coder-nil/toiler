@@ -4735,7 +4735,25 @@ async fn git_workspace_diff_keeps_compare_scopes_separate() {
     let repository_root = PathBuf::from(git(&["rev-parse", "--show-toplevel"]));
     let absolute = url_encode(&repository_root.join(name).to_string_lossy());
     let relative = url_encode(name);
-    std::fs::write(&file, "untracked\n").unwrap();
+    let contents = |line: &str| {
+        format!(
+            "首行\n\n{}\n{line}\n{}\n末行\n",
+            "上文\n".repeat(7).trim_end(),
+            "下文\n".repeat(7).trim_end()
+        )
+    };
+    let assert_full_context = |patch: &str| {
+        let lines = patch.lines().collect::<Vec<_>>();
+        assert_eq!(
+            lines.iter().filter(|line| line.starts_with("@@ ")).count(),
+            1
+        );
+        assert!(
+            lines.contains(&" 首行") && lines.contains(&" ") && lines.contains(&" 末行"),
+            "{patch}"
+        );
+    };
+    std::fs::write(&file, contents("untracked")).unwrap();
     let unstaged = format!("{endpoint}&scope=unstaged&path={absolute}");
     let staged = format!("{endpoint}&scope=staged&path={absolute}");
     let untracked = get(router.clone(), &unstaged).await.json();
@@ -4750,15 +4768,17 @@ async fn git_workspace_diff_keeps_compare_scopes_separate() {
     assert!(unborn["patch"].as_str().unwrap().contains("+untracked"));
     git(&["commit", "-qm", "root"]);
     let root = git(&["rev-parse", "HEAD"]);
-    std::fs::write(&file, "indexed\n").unwrap();
+    git(&["config", "diff.suppressBlankEmpty", "true"]);
+    std::fs::write(&file, contents("indexed")).unwrap();
     git(&["add", "--", name]);
-    std::fs::write(&file, "working tree\n").unwrap();
+    std::fs::write(&file, contents("working tree")).unwrap();
     let answer = get(router.clone(), &unstaged).await.json();
     let patch = answer["patch"].as_str().unwrap();
     assert!(
         patch.contains("-indexed") && patch.contains("+working tree"),
         "{patch}"
     );
+    assert_full_context(patch);
     let answer = get(router.clone(), &staged).await.json();
     let patch = answer["patch"].as_str().unwrap();
     assert!(
@@ -4767,6 +4787,7 @@ async fn git_workspace_diff_keeps_compare_scopes_separate() {
             && !patch.contains("working tree"),
         "{patch}"
     );
+    assert_full_context(patch);
     git(&["commit", "-qm", "update"]);
     let update = git(&["rev-parse", "HEAD"]);
     std::fs::remove_file(&file).unwrap();
@@ -4777,12 +4798,25 @@ async fn git_workspace_diff_keeps_compare_scopes_separate() {
         )
         .await
         .json();
-        assert!(
-            detail["patch"].as_str().unwrap().contains(added),
-            "{detail}"
-        );
+        let patch = detail["patch"].as_str().unwrap();
+        assert!(patch.lines().any(|line| line == added), "{detail}");
+        if hash == &update {
+            assert_full_context(patch);
+        } else {
+            assert!(patch.lines().any(|line| line == "+首行"));
+            assert!(patch.lines().any(|line| line == "+末行"));
+        }
         assert_eq!(detail["oversized"], false);
     }
+    // 即使只改一行，完整上下文超过上限也不能返回截断的文件。
+    let large_context = "0123456789abcdef\n".repeat(16_000);
+    std::fs::write(&file, format!("old\n{large_context}")).unwrap();
+    git(&["add", "--", name]);
+    std::fs::write(&file, format!("new\n{large_context}")).unwrap();
+    assert_eq!(
+        get(router.clone(), &unstaged).await.json(),
+        json!({"patch": "", "oversized": true})
+    );
     let forbidden = get(
         router,
         &format!("{endpoint}&scope=commit&path=..%2Foutside&hash={root}"),

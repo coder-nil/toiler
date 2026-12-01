@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ArrowLeft, GitBranch, GitCompareArrows, PanelLeft } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
@@ -8,8 +8,8 @@ import { readApiJson } from "@/lib/api-json";
 import { getFileName } from "@/lib/file-paths";
 import { workspaceDiffUrl, type GitDiffSelection } from "@/lib/git-workspace";
 import { CHAT_TOP_BAR_HEIGHT, getGitWorkspaceSplitBounds } from "@/lib/panel-layout";
+import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
 import type { GitConflictEditorHandle } from "./GitConflictEditor";
-import { DiffView } from "./FileViewer";
 import { GitHistoryPanel } from "./GitHistoryPanel";
 import { GitPanel } from "./GitPanel";
 import styles from "./GitWorkspace.module.css";
@@ -147,6 +147,7 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
 
   const current = result?.key === key ? result : undefined;
   const patch = current?.data?.patch;
+  const files = useMemo(() => patch ? parseUnifiedPatch(patch) : null, [patch]);
   return <section className={styles.diff} aria-label={t("gitWorkspace.diff")}>
     <header className={styles.paneBar}>
       <GitCompareArrows size={15} aria-hidden="true" />
@@ -165,7 +166,49 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
         </div> : !current?.data ? <p className={styles.hint} role="status">{t("gitHistory.loading")}</p> :
           current.data.oversized ? <p className={styles.hint}>{t("gitWorkspace.oversized")}</p> :
             !patch ? <p className={styles.hint}>{t("gitWorkspace.noTextDiff")}</p> :
-              /^@@ /m.test(patch) ? <DiffView patch={patch} /> : <pre className={styles.patchMeta}>{patch}</pre>}
+              files ? <WorkspacePatch files={files} scope={selection.scope} /> : <pre className={styles.patchMeta}>{patch}</pre>}
     </div>
   </section>;
+}
+
+const DIFF_SOURCES = {
+  unstaged: ["gitWorkspace.staged", "gitWorkspace.unstaged"],
+  staged: ["gitWorkspace.diffHead", "gitWorkspace.staged"],
+  commit: ["gitWorkspace.diffParent", "gitWorkspace.diffCommit"],
+} as const;
+
+function WorkspacePatch({ files, scope }: { files: SplitDiffFile[]; scope: GitDiffSelection["scope"] }) {
+  const { t } = useI18n();
+  const [before, after] = DIFF_SOURCES[scope];
+  const noNewlineLabel = t("gitWorkspace.diffNoNewline");
+  return <table className={styles.splitPatch}>
+    <thead><tr>
+      <th scope="col">{t(before)}</th>
+      <th scope="col">{t(after)}</th>
+    </tr></thead>
+    {files.map((file, index) => <tbody key={index}>
+      {files.length > 1 && <tr className={styles.filePaths}>
+        <td>{file.oldPath}</td><td>{file.newPath}</td>
+      </tr>}
+      {file.rows.map((row, rowIndex) => row.type === "hunk" ? (
+        <tr key={rowIndex}><td colSpan={2} className={styles.patchHunk}>{row.text}</td></tr>
+      ) : <tr key={rowIndex}>
+        <PatchCell cell={row.left} noNewlineLabel={noNewlineLabel} />
+        <PatchCell cell={row.right} noNewlineLabel={noNewlineLabel} />
+      </tr>)}
+    </tbody>)}
+  </table>;
+}
+
+function PatchCell({ cell, noNewlineLabel }: { cell: SplitDiffCell; noNewlineLabel: string }) {
+  const marker = cell.type === "removed" ? "−" : cell.type === "added" ? "+" : "";
+  return <td className={styles.patchCell} data-type={cell.type}>
+    {cell.type !== "empty" && <div className={styles.patchLine}>
+      <span className={styles.lineNumber}>{cell.lineNo}</span>
+      <span className={styles.lineMarker}>{marker}</span>
+      <span className={styles.lineText}>{cell.text}
+        {cell.noNewline && <span className={styles.noNewline}>{noNewlineLabel}</span>}
+      </span>
+    </div>}
+  </td>;
 }

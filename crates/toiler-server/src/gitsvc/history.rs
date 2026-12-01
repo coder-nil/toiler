@@ -8,7 +8,7 @@ use super::{
     run_git_inner, synthesize_patch, GitError, ACTION_TIMEOUT, MAX_DIFF_FILE_BYTES, STATUS_TIMEOUT,
 };
 use serde::Serialize;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 const REF_PREFIXES: [&str; 3] = ["refs/heads/", "refs/remotes/", "refs/tags/"];
@@ -637,6 +637,16 @@ pub(crate) struct WorkspaceDiff {
     oversized: bool,
 }
 
+impl WorkspaceDiff {
+    fn from_patch(patch: String) -> Self {
+        let oversized = patch.len() as u64 > MAX_DIFF_FILE_BYTES;
+        Self {
+            patch: if oversized { String::new() } else { patch },
+            oversized,
+        }
+    }
+}
+
 const PATCH_OPTIONS: &[&str] = &[
     "--patch",
     "--no-color",
@@ -645,9 +655,41 @@ const PATCH_OPTIONS: &[&str] = &[
     "--no-relative",
     "--src-prefix=a/",
     "--dst-prefix=b/",
-    "--unified=3",
+    // 每行至少占一个字节；能在 256 KiB 内预览的补丁不会省略上下文。
+    "--unified=262144",
     "-M",
 ];
+
+fn read_workspace_patch(root: &Path, args: &[&str]) -> Result<WorkspaceDiff, GitError> {
+    // 保留空白上下文行的前缀，避免前端把空行误认成补丁分隔符。
+    let mut git_args = vec!["-c", "diff.suppressBlankEmpty=false"];
+    git_args.extend_from_slice(args);
+    read_git_stdout(
+        root,
+        &history_args(&git_args),
+        STATUS_TIMEOUT,
+        &read_only_env(),
+        |mut stdout| {
+            let mut bytes = Vec::new();
+            stdout
+                .by_ref()
+                .take(MAX_DIFF_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| err(error.to_string()))?;
+            if bytes.len() as u64 > MAX_DIFF_FILE_BYTES {
+                // 丢弃超限补丁的剩余内容，不提前关闭管道导致 Git 报错。
+                io::copy(&mut stdout, &mut io::sink()).map_err(|error| err(error.to_string()))?;
+                return Ok(WorkspaceDiff {
+                    patch: String::new(),
+                    oversized: true,
+                });
+            }
+            Ok(WorkspaceDiff::from_patch(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ))
+        },
+    )
+}
 
 fn git_path(path: &str) -> Result<&str, GitError> {
     if path.contains('\0') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
@@ -663,7 +705,7 @@ pub(crate) fn workspace_diff(
     hash: Option<&str>,
     old_path: Option<&str>,
 ) -> Result<WorkspaceDiff, GitError> {
-    let patch = match scope {
+    match scope {
         DiffScope::Commit => {
             let hash = exact_commit(root, hash.ok_or_else(|| err("Missing commit hash"))?)?;
             let parent = read(
@@ -685,7 +727,7 @@ pub(crate) fn workspace_diff(
             if let Some(old) = old_path.filter(|old| *old != path) {
                 args.push(git_path(old)?);
             }
-            read(root, &args)?
+            read_workspace_patch(root, &args)
         }
         DiffScope::Staged | DiffScope::Unstaged => {
             let path = crate::paths::simplified_path(Path::new(path));
@@ -728,11 +770,12 @@ pub(crate) fn workspace_diff(
                     });
                 }
                 let bytes = std::fs::read(&path).map_err(|error| err(error.to_string()))?;
-                if bytes.is_empty() || is_binary(&bytes) {
+                let patch = if bytes.is_empty() || is_binary(&bytes) {
                     String::new()
                 } else {
                     synthesize_patch(relative, &String::from_utf8_lossy(&bytes))
-                }
+                };
+                Ok(WorkspaceDiff::from_patch(patch))
             } else {
                 let mut args = vec!["diff"];
                 args.extend(PATCH_OPTIONS);
@@ -746,15 +789,10 @@ pub(crate) fn workspace_diff(
                         args.push(git_path(old)?);
                     }
                 }
-                read(&root, &args)?
+                read_workspace_patch(&root, &args)
             }
         }
-    };
-    let oversized = patch.len() as u64 > MAX_DIFF_FILE_BYTES;
-    Ok(WorkspaceDiff {
-        patch: if oversized { String::new() } else { patch },
-        oversized,
-    })
+    }
 }
 
 pub(crate) fn commit(root: &Path, hash: &str) -> Result<Commit, GitError> {
