@@ -498,8 +498,8 @@ const TOOL_PROMPTS: &[ToolPrompt] = &[
                 "只有在所需工作和验证都完成后才标记 completed。失败标记为 failed 并写明具体原因，受外部依赖阻塞标记为 blocked，有意省略的工作标记为 skipped。",
             ),
             (
-                "Update task_progress whenever execution state changes, not only in the final answer. Before finishing, ensure no task is incorrectly left in_progress. The Desktop automatically hides the task list after every task is completed or skipped.",
-                "执行状态变化时就更新 task_progress，不要只在最终答复里才更新。结束前确认没有任务被错误地留在 in_progress。所有任务完成或跳过之后，Desktop 会自动隐藏任务列表。",
+                "Update task_progress when execution state changes. Before finishing, ensure no task is incorrectly left in_progress. The Desktop hides the list after all tasks are completed or skipped. Do not repeat an unchanged update to confirm it, including after an empty response or after the list is hidden; if work is finished, answer the user instead.",
+                "执行状态变化时更新 task_progress。结束前确认没有任务被错误地留在 in_progress。全部完成或跳过后，Desktop 会自动隐藏列表。不要为确认结果重复提交未变更的更新，即使工具返回空结果或列表已隐藏；工作已结束就直接答复用户。",
             ),
         ],
     },

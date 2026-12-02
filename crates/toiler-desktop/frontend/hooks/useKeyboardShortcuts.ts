@@ -24,8 +24,8 @@ export function registerAbortHandler(handler: (() => void) | null): void {
 interface UseGlobalKeyboardShortcutsOptions {
   /** Called when Ctrl/Cmd+N is pressed. Receives current cwd. */
   onNewSession?: (cwd: string) => void;
-  /** Called when Ctrl/Cmd+B is pressed to show the sidebar. */
-  onShowSidebar?: () => void;
+  /** 切换侧边栏的显示状态。 */
+  onToggleSidebar?: () => void;
   /** Called when Ctrl/Cmd+` is pressed to toggle the console. */
   onToggleConsole?: () => void;
   /** Called when Ctrl/Cmd+O is pressed to open the directory picker. */
@@ -42,7 +42,7 @@ interface UseGlobalKeyboardShortcutsOptions {
  * Shortcuts handled here:
  *   Esc          – stop the running agent (via module-level abort handler)
  *   Ctrl/Cmd+N   – create a new session in the active project directory
- *   Ctrl/Cmd+B   – show the sidebar
+ *   Ctrl/Cmd+B   – 显示或隐藏侧边栏
  *   Ctrl/Cmd+`   – toggle the console
  *   Ctrl/Cmd+O   – open the directory picker
  *   Ctrl/Cmd+G   – toggle the Git workspace for the active project
@@ -55,7 +55,7 @@ interface UseGlobalKeyboardShortcutsOptions {
 export function useGlobalKeyboardShortcuts(
   options: UseGlobalKeyboardShortcutsOptions,
 ): void {
-  const { onNewSession, onShowSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, activeCwd } = options;
+  const { onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, activeCwd } = options;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
@@ -82,11 +82,11 @@ export function useGlobalKeyboardShortcuts(
         return;
       }
 
-      // ---- Ctrl/Cmd+B: show sidebar ----
-      if (matchesPrimaryShortcut(e, "showSidebar")) {
-        if (!onShowSidebar) return;
+      // ---- Ctrl/Cmd+B：切换侧边栏 ----
+      if (matchesPrimaryShortcut(e, "toggleSidebar")) {
+        if (!onToggleSidebar) return;
         e.preventDefault();
-        onShowSidebar();
+        if (!e.repeat) onToggleSidebar();
         return;
       }
 
@@ -117,5 +117,5 @@ export function useGlobalKeyboardShortcuts(
     // Capture before editor/input handlers can stop propagation of browser-level shortcuts.
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-  }, [activeCwd, onNewSession, onShowSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
+  }, [activeCwd, onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
 }

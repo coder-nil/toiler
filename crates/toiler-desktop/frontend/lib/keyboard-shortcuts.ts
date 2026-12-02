@@ -25,7 +25,7 @@ export function getShortcutDisplayCombos(shortcut: KeyboardShortcutDefinition, i
 
 export const PRIMARY_SHORTCUT_BINDINGS = {
   newSession: { key: "n", code: "KeyN" },
-  showSidebar: { key: "b", code: "KeyB" },
+  toggleSidebar: { key: "b", code: "KeyB" },
   toggleConsole: { key: "`", code: "Backquote" },
   openDirectory: { key: "o", code: "KeyO" },
   toggleGitWorkspace: { key: "g", code: "KeyG" },
@@ -56,7 +56,7 @@ export const KEYBOARD_SHORTCUT_GROUPS = [
 
 export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcutDefinition[] = [
   { id: "new-session", group: "global", labelKey: "settings.shortcutNewSession", combos: [["Ctrl/Cmd", "N"]] },
-  { id: "show-sidebar", group: "global", labelKey: "settings.shortcutShowSidebar", combos: [["Ctrl/Cmd", "B"]] },
+  { id: "toggle-sidebar", group: "global", labelKey: "settings.shortcutToggleSidebar", combos: [["Ctrl/Cmd", "B"]] },
   { id: "toggle-console", group: "global", labelKey: "settings.shortcutToggleConsole", combos: [["Ctrl/Cmd", "`"]] },
   { id: "open-directory", group: "global", labelKey: "settings.shortcutOpenDirectory", combos: [["Ctrl/Cmd", "O"]] },
   { id: "toggle-git-workspace", group: "global", labelKey: "settings.shortcutToggleGitWorkspace", combos: [["Ctrl/Cmd", "G"]] },

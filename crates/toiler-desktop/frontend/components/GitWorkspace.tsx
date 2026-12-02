@@ -12,6 +12,7 @@ import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib
 import type { GitConflictEditorHandle } from "./GitConflictEditor";
 import { GitHistoryPanel } from "./GitHistoryPanel";
 import { GitPanel } from "./GitPanel";
+import { WorkspaceDiffNavigation } from "./WorkspaceDiffNavigation";
 import styles from "./GitWorkspace.module.css";
 
 const PANES = ["changes", "diff", "history"] as const;
@@ -131,6 +132,8 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
   const url = selection ? workspaceDiffUrl(cwd, selection) : null;
   const key = url ? `${retry}:${selection?.scope === "commit" ? 0 : refreshKey}:${url}` : null;
   const scroller = useRef<HTMLDivElement>(null);
+  const table = useRef<HTMLTableElement>(null);
+  const scrollId = useId();
   useEffect(() => {
     if (!url || !key) return;
     const controller = new AbortController();
@@ -159,14 +162,18 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
         </span>
       </>}
     </header>
-    <div ref={scroller} className={styles.diffScroll} tabIndex={0} role="region" aria-label={t("gitWorkspace.diff")}>
-      {!selection ? <p className={styles.hint}>{t("gitWorkspace.pickFile")}</p> :
-        current?.error ? <div className={styles.hint} role="alert">
-          <p>{current.error}</p><button type="button" className={styles.retry} onClick={() => setRetry((value) => value + 1)}>{t("gitHistory.retry")}</button>
-        </div> : !current?.data ? <p className={styles.hint} role="status">{t("gitHistory.loading")}</p> :
-          current.data.oversized ? <p className={styles.hint}>{t("gitWorkspace.oversized")}</p> :
-            !patch ? <p className={styles.hint}>{t("gitWorkspace.noTextDiff")}</p> :
-              files ? <WorkspacePatch files={files} scope={selection.scope} /> : <pre className={styles.patchMeta}>{patch}</pre>}
+    <div className={styles.diffBody}>
+      <div id={scrollId} ref={scroller} className={styles.diffScroll} tabIndex={0} role="region" aria-label={t("gitWorkspace.diff")}>
+        {!selection ? <p className={styles.hint}>{t("gitWorkspace.pickFile")}</p> :
+          current?.error ? <div className={styles.hint} role="alert">
+            <p>{current.error}</p><button type="button" className={styles.retry} onClick={() => setRetry((value) => value + 1)}>{t("gitHistory.retry")}</button>
+          </div> : !current?.data ? <p className={styles.hint} role="status">{t("gitHistory.loading")}</p> :
+            current.data.oversized ? <p className={styles.hint}>{t("gitWorkspace.oversized")}</p> :
+              !patch ? <p className={styles.hint}>{t("gitWorkspace.noTextDiff")}</p> :
+                files ? <WorkspacePatch files={files} scope={selection.scope} table={table} /> : <pre className={styles.patchMeta}>{patch}</pre>}
+      </div>
+      {files && !current?.data?.oversized && selection?.scope === "unstaged" &&
+        <WorkspaceDiffNavigation key={key} scroller={scroller} table={table} controls={scrollId} />}
     </div>
   </section>;
 }
@@ -177,23 +184,35 @@ const DIFF_SOURCES = {
   commit: ["gitWorkspace.diffParent", "gitWorkspace.diffCommit"],
 } as const;
 
-function WorkspacePatch({ files, scope }: { files: SplitDiffFile[]; scope: GitDiffSelection["scope"] }) {
+function WorkspacePatch({ files, scope, table }: {
+  files: SplitDiffFile[]; scope: GitDiffSelection["scope"]; table: RefObject<HTMLTableElement | null>;
+}) {
   const { t } = useI18n();
   const [before, after] = DIFF_SOURCES[scope];
+  const navigable = scope === "unstaged";
   const noNewlineLabel = t("gitWorkspace.diffNoNewline");
-  return <table className={styles.splitPatch}>
+  const gutter = navigable && <td aria-hidden="true" />;
+  return <table ref={table} className={styles.splitPatch}>
+    {navigable && <colgroup><col /><col className={styles.diffNavigationColumn} /><col /></colgroup>}
     <thead><tr>
       <th scope="col">{t(before)}</th>
+      {navigable && <th className={styles.diffNavigationHeader} aria-hidden="true" />}
       <th scope="col">{t(after)}</th>
     </tr></thead>
     {files.map((file, index) => <tbody key={index}>
       {files.length > 1 && <tr className={styles.filePaths}>
-        <td>{file.oldPath}</td><td>{file.newPath}</td>
+        <td>{file.oldPath}</td>{gutter}<td>{file.newPath}</td>
       </tr>}
       {file.rows.map((row, rowIndex) => row.type === "hunk" ? (
-        <tr key={rowIndex}><td colSpan={2} className={styles.patchHunk}>{row.text}</td></tr>
-      ) : <tr key={rowIndex}>
+        <tr key={rowIndex}>
+          <td colSpan={navigable ? undefined : 2} className={styles.patchHunk}>{row.text}</td>
+          {navigable && <td colSpan={2} className={styles.patchHunk} aria-hidden="true" />}
+        </tr>
+      ) : <tr key={rowIndex} data-diff-line={navigable || undefined}
+        data-old-line={navigable ? row.left.lineNo ?? undefined : undefined}
+        data-new-line={navigable ? row.right.lineNo ?? undefined : undefined}>
         <PatchCell cell={row.left} noNewlineLabel={noNewlineLabel} />
+        {gutter}
         <PatchCell cell={row.right} noNewlineLabel={noNewlineLabel} />
       </tr>)}
     </tbody>)}

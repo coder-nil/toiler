@@ -217,15 +217,11 @@ fn advance(tasks: &mut [TaskItem]) {
 
 /// `(状态栏文本, 任务框行)`；`None` 表示该元素不该存在。
 fn presentation(tasks: &[TaskItem]) -> (Option<String>, Option<Vec<String>>) {
-    if tasks.is_empty() {
-        return (None, None);
-    }
-    let finished = tasks.iter().all(|task| task.status.finished());
-    if finished {
+    let completed = tasks.iter().filter(|task| task.status.finished()).count();
+    if completed == tasks.len() {
         // pi：全部完成就把任务框与状态栏收掉，界面回到干净状态。
         return (None, None);
     }
-    let completed = tasks.iter().filter(|task| task.status.finished()).count();
     let suffix = if let Some(active) = tasks
         .iter()
         .find(|task| task.status == TaskStatus::InProgress)
@@ -239,7 +235,10 @@ fn presentation(tasks: &[TaskItem]) -> (Option<String>, Option<Vec<String>>) {
         String::new()
     };
     let status = format!("任务 {completed}/{}{suffix}", tasks.len());
+    (Some(status), Some(summary_lines(tasks, completed)))
+}
 
+fn summary_lines(tasks: &[TaskItem], completed: usize) -> Vec<String> {
     let mut lines = vec![format!("已完成 {completed}/{}", tasks.len())];
     for task in tasks {
         let detail = task
@@ -249,7 +248,7 @@ fn presentation(tasks: &[TaskItem]) -> (Option<String>, Option<Vec<String>>) {
             .unwrap_or_default();
         lines.push(format!("{} {}{detail}", task.status.symbol(), task.title));
     }
-    (Some(status), Some(lines))
+    lines
 }
 
 struct TaskPatch {
@@ -387,7 +386,14 @@ impl AgentTool for TaskProgressTool {
         let text = if tasks.is_empty() {
             "Task progress cleared.".to_string()
         } else {
-            presentation(&tasks).1.unwrap_or_default().join("\n")
+            // 界面隐藏不等于工具没有结果。最后一次更新也必须确认成功，
+            // 否则模型收到空文本，会把已经完成的写入当作未确认而重复提交。
+            let completed = tasks.iter().filter(|task| task.status.finished()).count();
+            let mut lines = summary_lines(&tasks, completed);
+            if completed == tasks.len() {
+                lines.push("所有任务均已完成或跳过，无需再次更新任务进度。".into());
+            }
+            lines.join("\n")
         };
         Ok(AgentToolResult {
             content: vec![TextContentOrImage::text(text)],
@@ -778,6 +784,36 @@ mod tests {
         expected[1].title = "验证结果".into();
         assert_eq!(store.tasks(), expected);
         assert_eq!(result.details, json!({ "tasks": expected }));
+    }
+
+    #[tokio::test]
+    async fn completing_the_last_task_acknowledges_success_even_when_widget_hides() {
+        let (store, _events) = store();
+        store.replace(vec![
+            item("omitted", TaskStatus::Skipped),
+            item("verify", TaskStatus::InProgress),
+        ]);
+        let result = create_task_progress_tool(store.clone())
+            .execute(
+                "final-update",
+                json!({ "action": "update", "id": "verify", "status": "completed" }),
+                CancellationToken::new(),
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.details["tasks"][1]["status"], "completed");
+        assert_eq!(store.status_text(), None);
+        assert_eq!(store.widget_lines(), None);
+        let TextContentOrImage::Text(text) = &result.content[0] else {
+            panic!("工具必须返回给模型一条确认文本");
+        };
+        assert!(
+            text.text.contains("已完成 2/2"),
+            "实际返回：{:?}",
+            text.text
+        );
+        assert!(text.text.contains("无需再次更新"));
     }
 
     #[tokio::test]

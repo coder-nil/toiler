@@ -26,13 +26,24 @@
 .iconButton:hover:not(:disabled), .retry:hover { background:var(--bg-hover); color:var(--text); }
 .iconButton:disabled { opacity:.45; cursor:default; }
 .scope { flex:none; margin-left:auto; padding:1px 5px; border-radius:var(--radius-xs); background:var(--bg-panel); color:var(--text-muted); font-size:11px; }
-.diffScroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.diffBody { position:relative; isolation:isolate; display:flex; flex:1; min-height:0; min-width:0; --diff-navigation-width:24px; }
+.diffScroll { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; }
 .diffScroll:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .patchMeta { margin:0; padding:10px 12px; white-space:pre; font:12px/1.5 var(--font-mono); user-select:text; }
 /* 共用一张表：两侧共用滚动位置，任意一侧换行时，下一行仍对齐。 */
 .splitPatch { width:100%; table-layout:fixed; border-collapse:separate; border-spacing:0; font:var(--code-font-size)/1.55 var(--font-mono); }
 .splitPatch th { position:sticky; top:0; z-index:1; padding:5px 10px; border-bottom:1px solid var(--border); background:var(--bg-chrome); color:var(--text-muted); text-align:left; font:600 12px/1.5 var(--font-sans, sans-serif); }
 .splitPatch :is(th, td):first-child:not([colspan]) { border-right:1px solid var(--border); }
+.diffNavigationColumn { width:var(--diff-navigation-width); }
+.splitPatch th.diffNavigationHeader { padding-inline:0; border-right:1px solid var(--border); }
+.diffNavigation { position:absolute; z-index:2; width:var(--diff-navigation-width); overflow:hidden; user-select:none; cursor:pointer; background:var(--bg-panel); box-shadow:inset 1px 0 var(--border), inset -1px 0 var(--border); }
+.diffNavigation:hover { background:var(--bg-hover); }
+.diffNavigation:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.diffNavigation > svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.diffNavigationRemoved { fill:var(--danger); }
+.diffNavigationAdded { fill:var(--live); }
+.diffNavigationViewport { position:absolute; inset-inline:1px; min-height:2px; border:1px solid color-mix(in srgb, var(--accent) 70%, var(--border)); border-radius:var(--radius-xs); background:color-mix(in srgb, var(--accent) 16%, transparent); pointer-events:none; }
+.splitPatch tr[data-diff-target] .patchCell { box-shadow:inset 0 1px var(--accent), inset 0 -1px var(--accent); }
 .filePaths td, .patchHunk { padding:3px 10px; background:var(--bg-panel); color:var(--text-muted); white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
 .patchCell { padding:0; vertical-align:top; }
 .patchCell[data-type="removed"] { background:color-mix(in srgb, var(--danger) 12%, var(--bg)); --diff-marker:var(--danger); }

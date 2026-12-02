@@ -407,14 +407,6 @@ export function AppShell() {
     setSidebarOpen((open) => !open);
   }, [isMobile]);
 
-  const handleSidebarShow = useCallback(() => {
-    if (isMobile) {
-      setActiveTopPanel(null);
-      setMobileToolbarMoreOpen(false);
-    }
-    setSidebarOpen(true);
-  }, [isMobile]);
-
   const handleMobileToolbarMoreToggle = useCallback(() => {
     setSidebarOpen(false);
     setActiveTopPanel(null);
@@ -1105,7 +1097,7 @@ export function AppShell() {
   // Global keyboard shortcuts (handles Esc, Ctrl/Cmd+N, Ctrl/Cmd+B, Ctrl/Cmd+` etc.)
   useGlobalKeyboardShortcuts({
     onNewSession: (cwd: string) => handleNewSession(`kb-${Date.now()}`, cwd),
-    onShowSidebar: handleSidebarShow,
+    onToggleSidebar: handleSidebarToggle,
     onToggleConsole: handleOpenConsole,
     onOpenDirectory: () => setOpenDirectoryRequest((value) => value + 1),
     onToggleGitWorkspace: () => {

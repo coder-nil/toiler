@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { getShortcutDisplayCombos, KEYBOARD_SHORTCUT_GROUPS, KEYBOARD_SHORTCUTS } = await jiti.import("../lib/keyboard-shortcuts.ts");
+const { getShortcutDisplayCombos, KEYBOARD_SHORTCUT_GROUPS, KEYBOARD_SHORTCUTS, matchesPrimaryShortcut } = await jiti.import("../lib/keyboard-shortcuts.ts");
 const { isMacPlatform } = await jiti.import("../lib/platform-key.ts");
 const { interpolateMessage } = await jiti.import("../lib/i18n/format.ts");
 const { enLocale } = await jiti.import("../lib/i18n/messages/en.ts");
@@ -50,6 +51,20 @@ test("设置收录消息刷新、原生窗口缩放和各工作区的常用按�
   }
 });
 
+test("侧栏快捷键识别 Ctrl/Cmd+B，并复用按钮的开关逻辑", () => {
+  const event = { key: "b", code: "KeyB", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
+  assert.equal(matchesPrimaryShortcut({ ...event, ctrlKey: true }, "toggleSidebar"), true);
+  assert.equal(matchesPrimaryShortcut({ ...event, metaKey: true }, "toggleSidebar"), true);
+  assert.equal(matchesPrimaryShortcut(event, "toggleSidebar"), false);
+  assert.equal(matchesPrimaryShortcut({ ...event, ctrlKey: true, shiftKey: true }, "toggleSidebar"), false);
+
+  const shell = readFileSync(new URL("../components/AppShell.tsx", import.meta.url), "utf8");
+  const hook = readFileSync(new URL("../hooks/useKeyboardShortcuts.ts", import.meta.url), "utf8");
+  assert.ok(/useGlobalKeyboardShortcuts\(\{\n(?:[^\n]*\n)*?\s+onToggleSidebar: handleSidebarToggle,/.test(shell), "快捷键应调用侧栏开关");
+  assert.ok(/const handleSidebarToggle = useCallback\(\(\) => \{[\s\S]*?setSidebarOpen\(\(open\) => !open\);/.test(shell), "侧栏开关应反转当前状态");
+  assert.ok(/matchesPrimaryShortcut\(e, "toggleSidebar"\)\) \{[^}]*if \(!e\.repeat\) onToggleSidebar\(\);/.test(hook), "长按不应反复切换侧栏");
+});
+
 for (const [platform, primary, alt, shift] of [
   ["MacIntel", "⌘", "⌥", "⇧"],
   ["Win32", "Ctrl", "Alt", "Shift"],
@@ -61,6 +76,7 @@ for (const [platform, primary, alt, shift] of [
     const display = (id) => getShortcutDisplayCombos(byId.get(id), isMac);
 
     assert.deepEqual(display("new-session"), [[primary, "N"]]);
+    assert.deepEqual(display("toggle-sidebar"), [[primary, "B"]]);
     assert.deepEqual(display("refresh-chat"), [[primary, "R"], ["F5"]]);
     assert.deepEqual(display("steer-response"), [[alt, "F"]]);
     assert.deepEqual(display("redo-edit"), isMac ? [[primary, shift, "Z"]] : [[primary, shift, "Z"], ["Ctrl", "Y"]]);
