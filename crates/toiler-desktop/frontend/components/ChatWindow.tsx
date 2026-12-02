@@ -777,9 +777,8 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
         </div>
       ) : (
       <>
-      <div
-        className="relative flex min-w-0 flex-1 overflow-hidden"
-      >
+      {/* 滚动裁切留在消息列表上，避免截断导航明细伸向输入区的阴影。 */}
+      <div className="relative flex min-h-0 min-w-0 flex-1">
         <div ref={scrollContainerRef} className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-4 [scrollbar-width:none]">
           <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px ${CHAT_JUMP_CLEARANCE}px` }}>
             <div ref={messageContentRef} data-chat-message-content="" style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
