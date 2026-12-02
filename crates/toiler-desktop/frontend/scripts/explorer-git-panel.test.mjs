@@ -94,6 +94,12 @@ test("Git 面板在远程区显示地址，分支同步数字仍由工作树选�
   assert.match(sidebar, /subscribeToWindowForeground\(\(\) => \{ void loadWorktrees\(true\); \}\)/);
 });
 
+test("Git 操作区自动重读只读本地状态，工具栏刷新仍同步远程", () => {
+  assert.match(panel, /const refresh = useCallback\(async \(refreshRemote = false\) => \{[\s\S]*?if \(!refreshRemote\) params\.set\("localOnly", "true"\)/);
+  assert.match(panel, /void refresh\(\)\.catch[^\n]+\[refresh, historyMutation\]/);
+  assert.match(panel, /const refreshFromToolbar = async \(\) => \{\s*try \{\s*await refresh\(true\);/);
+});
+
 test("远程在 Git 操作区顶部，提交与提交并推送相邻，不再显示独立合并区", () => {
   const headings = [...panel.matchAll(/<SectionTitle title=\{t\("(git\.\w+)"/g)].map((match) => match[1]);
   assert.deepEqual(headings, ["git.remote", "git.changesSummary", "git.stagedSummary", "git.commit", "git.tags"]);

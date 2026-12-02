@@ -39,6 +39,14 @@ pub struct CwdQuery {
     cwd: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelCwdQuery {
+    cwd: Option<String>,
+    #[serde(default)]
+    local_only: bool,
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct DiffQuery {
     cwd: Option<String>,
@@ -54,19 +62,14 @@ fn git_error(status: u16, message: &str) -> Response {
 pub async fn status(
     State(state): State<AppState>,
     _trusted: Trusted,
-    Query(query): Query<CwdQuery>,
+    Query(query): Query<PanelCwdQuery>,
 ) -> Response {
     state.sync_allowed_roots();
     let cwd = match gitsvc::resolve_cwd(query.cwd.as_deref(), state.roots()) {
         Ok(path) => path,
         Err((status, message)) => return git_error(status, &message),
     };
-    match blocking_plain(move || {
-        gitsvc::refresh_remote_refs(&cwd);
-        gitsvc::full_status(&cwd)
-    })
-    .await
-    {
+    match blocking_plain(move || gitsvc::panel_status(&cwd, !query.local_only)).await {
         Ok(value) => Json(value).into_response(),
         Err(message) => git_error(500, &message),
     }

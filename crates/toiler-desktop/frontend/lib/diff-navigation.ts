@@ -24,6 +24,20 @@ export function diffNavigationScrollTop(row: DiffNavigationRow, contentHeight: n
   return Math.max(0, Math.min(contentHeight - viewportHeight, (row.top + row.bottom - viewportHeight) / 2));
 }
 
+export function resolveDiffNavigationViewport(contentHeight: number, trackHeight: number, scrollTop: number) {
+  const maxScroll = Math.max(0, contentHeight - trackHeight);
+  const height = maxScroll > 0 ? Math.min(trackHeight, Math.max(2, trackHeight ** 2 / contentHeight)) : trackHeight;
+  const travel = trackHeight - height;
+  // 短滑块有最小高度：按实际可移动距离换算，拖到底才与正文底部对齐。
+  return {
+    height,
+    top: maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) * travel : 0,
+    scrollTopAt(thumbTop: number) {
+      return travel > 0 ? Math.min(1, Math.max(0, thumbTop / travel)) * maxScroll : 0;
+    },
+  };
+}
+
 export function diffNavigationMarks(rows: DiffNavigationRow[], side: "removed" | "added", contentHeight: number, trackHeight: number) {
   const marks: { start: number; end: number }[] = [];
   if (contentHeight <= 0 || trackHeight <= 0) return marks;

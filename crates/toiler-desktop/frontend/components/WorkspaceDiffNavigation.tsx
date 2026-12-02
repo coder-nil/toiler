@@ -1,8 +1,8 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { diffNavigationMarks, diffNavigationScrollTop, findDiffNavigationRow, type DiffNavigationRow } from "@/lib/diff-navigation";
+import { diffNavigationMarks, diffNavigationScrollTop, findDiffNavigationRow, resolveDiffNavigationViewport, type DiffNavigationRow } from "@/lib/diff-navigation";
 import styles from "./GitWorkspace.module.css";
 
 type MeasuredRow = DiffNavigationRow & { element: HTMLTableRowElement };
@@ -17,17 +17,24 @@ interface NavigationLayout {
   added: ReturnType<typeof diffNavigationMarks>;
 }
 
-export function WorkspaceDiffNavigation({ scroller, table, controls }: {
+export function WorkspaceDiffNavigation({ scroller, table, controls, beforeLabel, afterLabel }: {
   scroller: RefObject<HTMLDivElement | null>;
   table: RefObject<HTMLTableElement | null>;
   controls: string;
+  beforeLabel: string;
+  afterLabel: string;
 }) {
   const { t } = useI18n();
   const [layout, setLayout] = useState<NavigationLayout | null>(null);
   const [viewport, setViewport] = useState({ top: 0, index: 0 });
-  const jump = useRef<{ element: HTMLTableRowElement; index: number; top: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const thumbElement = useRef<HTMLSpanElement>(null);
+  const drag = useRef<{ pointerId: number; startY: number; grabOffset: number } | null>(null);
+  const ignoreClick = useRef(false);
+  const jump = useRef<{ element: HTMLTableRowElement; index: number; top: number; highlight: Animation[] } | null>(null);
 
   function clearJump() {
+    jump.current?.highlight.forEach((animation) => animation.cancel());
     jump.current?.element.removeAttribute("data-diff-target");
     jump.current = null;
   }
@@ -91,8 +98,8 @@ export function WorkspaceDiffNavigation({ scroller, table, controls }: {
   const { rows, height, contentHeight } = layout;
   const index = Math.min(rows.length - 1, Math.max(0, viewport.index));
   const { oldLine, newLine } = rows[index].element.dataset;
-  const lineText = oldLine && newLine ? t("gitWorkspace.diffNavigationBothLines", { oldLine, newLine }) :
-    oldLine ? t("gitWorkspace.diffNavigationOldLine", { line: oldLine }) : t("gitWorkspace.diffNavigationNewLine", { line: newLine ?? "" });
+  const lineText = oldLine && newLine ? t("gitWorkspace.diffNavigationBothLines", { beforeLabel, oldLine, afterLabel, newLine }) :
+    t("gitWorkspace.diffNavigationSingleLine", { source: oldLine ? beforeLabel : afterLabel, line: oldLine ?? newLine ?? "" });
 
   function goTo(index: number) {
     const scroll = scroller.current;
@@ -102,17 +109,66 @@ export function WorkspaceDiffNavigation({ scroller, table, controls }: {
     clearJump();
     row.element.setAttribute("data-diff-target", "");
     scroll.scrollTop = diffNavigationScrollTop(row, contentHeight, height);
-    jump.current = { element: row.element, index, top: scroll.scrollTop };
+    // 只淡出标识线，保留定位行作为键盘继续逐行导航的起点。
+    const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450;
+    const highlight = Array.from(row.element.querySelectorAll("td[data-type]"), (cell) => cell.animate([
+      { boxShadow: "inset 0 1px var(--accent), inset 0 -1px var(--accent)" },
+      { boxShadow: "inset 0 1px transparent, inset 0 -1px transparent" },
+    ], { delay: 750, duration, easing: "ease-out", fill: "backwards" }));
+    jump.current = { element: row.element, index, top: scroll.scrollTop, highlight };
     setViewport({ top: jump.current.top, index });
   }
 
-  const bandHeight = Math.min(1, height / contentHeight);
-  const bandTop = Math.min(1 - bandHeight, viewport.top / contentHeight);
-  return <div className={styles.diffNavigation} style={{ left: layout.left, top: layout.top, height }}
+  const thumb = resolveDiffNavigationViewport(contentHeight, height, viewport.top);
+
+  function moveThumb(event: PointerEvent<HTMLDivElement>) {
+    const pressed = drag.current;
+    const scroll = scroller.current;
+    if (!pressed || pressed.pointerId !== event.pointerId || !scroll) return;
+    if (!ignoreClick.current) {
+      // 微小的鼠标抖动仍按点击处理，真正拖动后不再触发跳行。
+      if (Math.abs(event.clientY - pressed.startY) < 3) return;
+      ignoreClick.current = true;
+      clearJump();
+    }
+    const railTop = event.currentTarget.getBoundingClientRect().top;
+    scroll.scrollTop = thumb.scrollTopAt(event.clientY - railTop - pressed.grabOffset);
+  }
+
+  function stopDragging(pointerId: number) {
+    if (drag.current?.pointerId !== pointerId) return;
+    drag.current = null;
+    setDragging(false);
+  }
+
+  return <div className={styles.diffNavigation} style={{ left: layout.left, top: layout.top, height }} data-dragging={dragging || undefined}
     role="slider" tabIndex={0} aria-label={t("gitWorkspace.diffNavigation")} aria-controls={controls}
     aria-orientation="vertical" aria-valuemin={1} aria-valuemax={rows.length} aria-valuenow={index + 1} aria-valuetext={lineText}
     title={t("gitWorkspace.diffNavigation")}
+    onPointerDown={(event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      ignoreClick.current = false;
+      const element = thumbElement.current;
+      if (!element || event.target !== element) return;
+      drag.current = {
+        pointerId: event.pointerId, startY: event.clientY,
+        grabOffset: event.clientY - element.getBoundingClientRect().top,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDragging(true);
+    }}
+    onPointerMove={moveThumb}
+    onPointerUp={(event) => {
+      moveThumb(event);
+      stopDragging(event.pointerId);
+    }}
+    onPointerCancel={(event) => stopDragging(event.pointerId)}
+    onLostPointerCapture={(event) => stopDragging(event.pointerId)}
     onClick={(event) => {
+      if (ignoreClick.current) {
+        ignoreClick.current = false;
+        return;
+      }
       const ratio = (event.clientY - event.currentTarget.getBoundingClientRect().top) / height;
       goTo(findDiffNavigationRow(rows, ratio * contentHeight));
     }}
@@ -125,8 +181,8 @@ export function WorkspaceDiffNavigation({ scroller, table, controls }: {
       event.preventDefault();
       goTo(next);
     }}>
-    {bandHeight < 1 && <span className={styles.diffNavigationViewport} aria-hidden="true"
-      style={{ top: `${bandTop * 100}%`, height: `${bandHeight * 100}%` }} />}
+    {thumb.height < height && <span ref={thumbElement} className={styles.diffNavigationViewport} aria-hidden="true"
+      style={{ top: thumb.top, height: thumb.height }} />}
     <svg viewBox={`0 0 24 ${height}`} preserveAspectRatio="none" aria-hidden="true">
       {layout.removed.map(({ start, end }) => <rect key={start} className={styles.diffNavigationRemoved} x={3} y={start} width={8} height={end - start} />)}
       {layout.added.map(({ start, end }) => <rect key={start} className={styles.diffNavigationAdded} x={13} y={start} width={8} height={end - start} />)}

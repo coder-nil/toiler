@@ -160,8 +160,11 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     }
   }, [credentialPrefillKey, summary?.hasSavedCredential, summary?.savedCredentialUsername, username]);
 
-  const refresh = useCallback(async () => {
-    const res = await fetch(`/api/git?${new URLSearchParams({ cwd }).toString()}`);
+  const refresh = useCallback(async (refreshRemote = false) => {
+    // 文件状态和冲突不依赖远程；只有手动刷新才等待上游同步。
+    const params = new URLSearchParams({ cwd });
+    if (!refreshRemote) params.set("localOnly", "true");
+    const res = await fetch(`/api/git?${params}`);
     const data = await readApiJson<GitSummary>(res, { hint: t("git.serverErrorHint") });
     setSummary(data);
     return data;
@@ -416,7 +419,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
 
   const refreshFromToolbar = async () => {
     try {
-      await refresh();
+      await refresh(true);
       onChanged();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

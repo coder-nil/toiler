@@ -3914,6 +3914,70 @@ fn history_fixture_git_at(
         .to_string()
 }
 
+/// 操作区首屏直接显示当前改动；手动刷新才读取远程上的新提交。
+#[tokio::test]
+async fn git_panel_local_only_skips_fetch_without_changing_summary() {
+    let sandbox = fixture_root("git-panel-local-only");
+    let repo = sandbox.join("repo");
+    let subdir = repo.join("src");
+    let store = sandbox.join("store");
+    let remote = sandbox.join("remote.git");
+    std::fs::create_dir_all(&subdir).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    let git = |args: &[&str]| history_fixture_git(&sandbox, &repo, args);
+    git(&[
+        "init",
+        "--bare",
+        "-q",
+        "-b",
+        "main",
+        remote.to_str().unwrap(),
+    ]);
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(subdir.join("tracked.txt"), "旧行\n").unwrap();
+    git(&["add", "src/tracked.txt"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&["push", "-u", "origin", "main"]);
+    git(&["branch", "side/nested"]);
+    git(&["tag", "side/nested"]);
+    git(&["checkout", "-qb", "remote-update"]);
+    git(&["commit", "--allow-empty", "-qm", "remote update"]);
+    git(&["push", remote.to_str().unwrap(), "HEAD:refs/heads/main"]);
+    git(&["checkout", "-q", "main"]);
+    git(&["branch", "-D", "remote-update"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(subdir.join("tracked.txt"), "新行\n").unwrap();
+    std::fs::write(subdir.join("untracked.txt"), "一\n二\n").unwrap();
+    std::fs::write(repo.join("outside.txt"), "不在 cwd 下\n").unwrap();
+
+    let router = app_with_agent_dir(&store, &repo, Some(&store));
+    let cwd = url_encode(&subdir.to_string_lossy());
+    let url = format!("/api/git?cwd={cwd}");
+    let local_url = format!("{url}&localOnly=true");
+    let response = get(router.clone(), &local_url).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let local = response.json();
+    assert_eq!(git(&["rev-parse", "refs/remotes/origin/main"]), base);
+    assert_eq!(local["branch"], "main");
+    assert_eq!(local["behind"], 0);
+    assert_eq!(local["upstream"], "origin/main");
+    assert_eq!(local["branches"], json!(["main", "side/nested"]));
+    assert_eq!(local["tags"], json!(["side/nested"]));
+    assert_eq!(local["changes"]["files"].as_array().unwrap().len(), 2);
+    assert_eq!(local["changes"]["additions"], 3);
+    assert_eq!(local["changes"]["deletions"], 1);
+
+    let response = get(router.clone(), &url).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let updated = response.json();
+    let mut expected = local;
+    expected["behind"] = json!(1);
+    assert_eq!(updated, expected);
+    assert_eq!(get(router, &local_url).await.json(), updated);
+    std::fs::remove_dir_all(sandbox).unwrap();
+}
+
 /// Git 操作区的预览只读本地跟踪引用；确认只推所见提交，旧预览不能推新提交。
 #[tokio::test]
 async fn git_push_preview_pins_the_destination_and_commit() {

@@ -4,11 +4,14 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { ArrowLeft, GitBranch, GitCompareArrows, PanelLeft } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
+import { useTheme } from "@/hooks/useTheme";
 import { readApiJson } from "@/lib/api-json";
+import { highlightDiffFile, type DiffSyntaxToken } from "@/lib/diff-syntax";
 import { getFileName } from "@/lib/file-paths";
 import { workspaceDiffUrl, type GitDiffSelection } from "@/lib/git-workspace";
 import { CHAT_TOP_BAR_HEIGHT, getGitWorkspaceSplitBounds } from "@/lib/panel-layout";
 import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
+import { darkSyntaxTheme, lightSyntaxTheme } from "@/lib/syntax-highlighter-theme";
 import type { GitConflictEditorHandle } from "./GitConflictEditor";
 import { GitHistoryPanel } from "./GitHistoryPanel";
 import { GitPanel } from "./GitPanel";
@@ -151,6 +154,8 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
   const current = result?.key === key ? result : undefined;
   const patch = current?.data?.patch;
   const files = useMemo(() => patch ? parseUnifiedPatch(patch) : null, [patch]);
+  const navigable = selection !== null && selection.scope !== "commit";
+  const [beforeLabel, afterLabel] = selection ? DIFF_SOURCES[selection.scope].map((source) => t(source)) : ["", ""];
   return <section className={styles.diff} aria-label={t("gitWorkspace.diff")}>
     <header className={styles.paneBar}>
       <GitCompareArrows size={15} aria-hidden="true" />
@@ -170,10 +175,11 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
           </div> : !current?.data ? <p className={styles.hint} role="status">{t("gitHistory.loading")}</p> :
             current.data.oversized ? <p className={styles.hint}>{t("gitWorkspace.oversized")}</p> :
               !patch ? <p className={styles.hint}>{t("gitWorkspace.noTextDiff")}</p> :
-                files ? <WorkspacePatch files={files} scope={selection.scope} table={table} /> : <pre className={styles.patchMeta}>{patch}</pre>}
+                files ? <WorkspacePatch files={files} path={selection.path} beforeLabel={beforeLabel} afterLabel={afterLabel}
+                  navigable={navigable} table={table} /> : <pre className={styles.patchMeta}>{patch}</pre>}
       </div>
-      {files && !current?.data?.oversized && selection?.scope === "unstaged" &&
-        <WorkspaceDiffNavigation key={key} scroller={scroller} table={table} controls={scrollId} />}
+      {files && !current?.data?.oversized && navigable &&
+        <WorkspaceDiffNavigation key={key} scroller={scroller} table={table} controls={scrollId} beforeLabel={beforeLabel} afterLabel={afterLabel} />}
     </div>
   </section>;
 }
@@ -184,20 +190,21 @@ const DIFF_SOURCES = {
   commit: ["gitWorkspace.diffParent", "gitWorkspace.diffCommit"],
 } as const;
 
-function WorkspacePatch({ files, scope, table }: {
-  files: SplitDiffFile[]; scope: GitDiffSelection["scope"]; table: RefObject<HTMLTableElement | null>;
+function WorkspacePatch({ files, path, beforeLabel, afterLabel, navigable, table }: {
+  files: SplitDiffFile[]; path: string; beforeLabel: string; afterLabel: string; navigable: boolean; table: RefObject<HTMLTableElement | null>;
 }) {
   const { t } = useI18n();
-  const [before, after] = DIFF_SOURCES[scope];
-  const navigable = scope === "unstaged";
+  const { theme } = useTheme();
+  const colors = theme === "dark" ? darkSyntaxTheme : lightSyntaxTheme;
+  const syntax = useMemo(() => files.map((file) => highlightDiffFile(file, path)), [files, path]);
   const noNewlineLabel = t("gitWorkspace.diffNoNewline");
   const gutter = navigable && <td aria-hidden="true" />;
   return <table ref={table} className={styles.splitPatch}>
     {navigable && <colgroup><col /><col className={styles.diffNavigationColumn} /><col /></colgroup>}
     <thead><tr>
-      <th scope="col">{t(before)}</th>
+      <th scope="col">{beforeLabel}</th>
       {navigable && <th className={styles.diffNavigationHeader} aria-hidden="true" />}
-      <th scope="col">{t(after)}</th>
+      <th scope="col">{afterLabel}</th>
     </tr></thead>
     {files.map((file, index) => <tbody key={index}>
       {files.length > 1 && <tr className={styles.filePaths}>
@@ -211,21 +218,31 @@ function WorkspacePatch({ files, scope, table }: {
       ) : <tr key={rowIndex} data-diff-line={navigable || undefined}
         data-old-line={navigable ? row.left.lineNo ?? undefined : undefined}
         data-new-line={navigable ? row.right.lineNo ?? undefined : undefined}>
-        <PatchCell cell={row.left} noNewlineLabel={noNewlineLabel} />
+        <PatchCell cell={row.left} tokens={syntax[index].get(row.left)} colors={colors} noNewlineLabel={noNewlineLabel} />
         {gutter}
-        <PatchCell cell={row.right} noNewlineLabel={noNewlineLabel} />
+        <PatchCell cell={row.right} tokens={syntax[index].get(row.right)} colors={colors} noNewlineLabel={noNewlineLabel} />
       </tr>)}
     </tbody>)}
   </table>;
 }
 
-function PatchCell({ cell, noNewlineLabel }: { cell: SplitDiffCell; noNewlineLabel: string }) {
+function PatchCell({ cell, tokens, colors, noNewlineLabel }: {
+  cell: SplitDiffCell; tokens?: DiffSyntaxToken[]; colors: typeof lightSyntaxTheme; noNewlineLabel: string;
+}) {
   const marker = cell.type === "removed" ? "−" : cell.type === "added" ? "+" : "";
   return <td className={styles.patchCell} data-type={cell.type}>
     {cell.type !== "empty" && <div className={styles.patchLine}>
       <span className={styles.lineNumber}>{cell.lineNo}</span>
       <span className={styles.lineMarker}>{marker}</span>
-      <span className={styles.lineText}>{cell.text}
+      <span className={styles.lineText}>
+        {tokens?.map(({ text, classes }, index) => {
+          // 只取前景色，避免主题样式覆盖差异底色或改变两侧行高。
+          for (let i = classes.length - 1; i >= 0; i--) {
+            const color = colors[classes[i]]?.color;
+            if (color) return <span key={index} style={{ color }}>{text}</span>;
+          }
+          return text;
+        }) ?? cell.text}
         {cell.noNewline && <span className={styles.noNewline}>{noNewlineLabel}</span>}
       </span>
     </div>}

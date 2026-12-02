@@ -414,19 +414,26 @@ fn count_lines(path: &Path) -> u64 {
     text.lines().count() as u64
 }
 
+fn empty_changes() -> Value {
+    json!({
+        "isGitRepository": false,
+        "repositoryRoot": Value::Null,
+        "files": [],
+        "additions": 0,
+        "deletions": 0,
+    })
+}
+
 /// 复刻 `33012.$G`：仓库状态 + 变更文件列表 + 增删行数。
 pub fn status(cwd: &Path) -> Value {
-    let Some(root) = repository_root(cwd) else {
-        return json!({
-            "isGitRepository": false,
-            "repositoryRoot": Value::Null,
-            "files": [],
-            "additions": 0,
-            "deletions": 0,
-        });
-    };
+    match repository_root(cwd) {
+        Some(root) => changes_at_root(cwd, &root),
+        None => empty_changes(),
+    }
+}
 
-    let entries = porcelain(&root);
+fn changes_at_root(cwd: &Path, root: &Path) -> Value {
+    let entries = porcelain(root);
     let mut files: Vec<Value> = Vec::new();
     let mut untracked_additions = 0u64;
     for entry in &entries {
@@ -447,7 +454,7 @@ pub fn status(cwd: &Path) -> Value {
         }));
     }
 
-    let relative = relative_posix(&root, cwd);
+    let relative = relative_posix(root, cwd);
     let target = if relative.is_empty() {
         ".".to_string()
     } else {
@@ -455,7 +462,7 @@ pub fn status(cwd: &Path) -> Value {
     };
     let (mut additions, mut deletions) = (0u64, 0u64);
     if let Ok(numstat) = run_git(
-        &root,
+        root,
         &[
             "diff",
             "--no-color",
@@ -686,6 +693,14 @@ pub fn full_status(cwd: &Path) -> Value {
 
 /// [`full_status`] 的可注入版本：测试用临时目录里的凭据文件，不碰用户真实配置。
 pub fn full_status_with_store(cwd: &Path, store: &CredentialStore) -> Value {
+    panel_status_with_store(cwd, store, false)
+}
+
+pub(crate) fn panel_status(cwd: &Path, refresh_remote: bool) -> Value {
+    panel_status_with_store(cwd, &CredentialStore::default(), refresh_remote)
+}
+
+fn panel_status_with_store(cwd: &Path, store: &CredentialStore, refresh_remote: bool) -> Value {
     // 没装 git 时不能报「此目录不是 Git 仓库」：那是两回事，前者需要装
     // 工具，后者需要 `git init`。前端靠这个字段决定显示哪种提示。
     if !git_available() {
@@ -705,13 +720,7 @@ pub fn full_status_with_store(cwd: &Path, store: &CredentialStore) -> Value {
             "operation": Value::Null,
             "branches": [],
             "tags": [],
-            "changes": {
-                "isGitRepository": false,
-                "repositoryRoot": Value::Null,
-                "files": [],
-                "additions": 0,
-                "deletions": 0,
-            },
+            "changes": empty_changes(),
             "untrackedPaths": [],
         });
     }
@@ -732,20 +741,22 @@ pub fn full_status_with_store(cwd: &Path, store: &CredentialStore) -> Value {
             "operation": Value::Null,
             "branches": [],
             "tags": [],
-            "changes": status(cwd),
+            "changes": empty_changes(),
             "untrackedPaths": [],
         });
     };
 
+    let remote = origin_url(&root);
+    if refresh_remote && remote_refresh_allowed(store, remote.as_deref()) {
+        refresh_remote_refs_at_root(&root);
+    }
     let branch = run_git(&root, &["branch", "--show-current"], STATUS_TIMEOUT)
         .ok()
         .filter(|s| !s.is_empty());
     let (upstream, ahead, behind) = upstream_status(&root);
-    let remote = run_git(&root, &["remote", "get-url", "origin"], STATUS_TIMEOUT)
-        .ok()
-        .filter(|s| !s.is_empty());
-    let local_branches = branches(&root, "refs/heads");
-    let changes = status(cwd);
+    let refs = ref_names(&root, &["refs/heads", "refs/tags"]);
+    // 变更范围仍以传入的 cwd 为准，子目录不会被扩大到整个仓库。
+    let changes = changes_at_root(cwd, &root);
     let operation = operation_in_progress(&root);
     let merge_conflicts = if operation == Some("merge") {
         conflicts::paths(&root).ok()
@@ -789,11 +800,17 @@ pub fn full_status_with_store(cwd: &Path, store: &CredentialStore) -> Value {
         "canRememberCredential": crate::git_credentials::secure_storage_available(),
         "operation": operation,
         "mergeConflicts": merge_conflicts,
-        "branches": local_branches,
-        "tags": branches(&root, "refs/tags"),
+        "branches": short_ref_names(&refs, "refs/heads"),
+        "tags": short_ref_names(&refs, "refs/tags"),
         "changes": changes,
         "untrackedPaths": untracked_paths(&root),
     })
+}
+
+fn origin_url(root: &Path) -> Option<String> {
+    run_git(root, &["remote", "get-url", "origin"], STATUS_TIMEOUT)
+        .ok()
+        .filter(|url| !url.is_empty())
 }
 
 /// 状态刷新时同步远程跟踪引用。失败时保留旧引用，仍返回可用的本地状态。
@@ -801,17 +818,14 @@ pub fn refresh_remote_refs(cwd: &Path) {
     let Some(root) = repository_root(cwd) else {
         return;
     };
-    // `/api/git` 与 `/api/worktrees` 会在页面加载时自动走到这里。没有已保存的
-    // SSH/HTTPS 凭据时不做网络 fetch，避免 OpenSSH 直接向控制台询问私钥口令。
-    let credential_store = CredentialStore::default();
-    let remote_url = run_git(&root, &["remote", "get-url", "origin"], STATUS_TIMEOUT)
-        .ok()
-        .filter(|url| !url.is_empty());
-    if !remote_refresh_allowed(&credential_store, remote_url.as_deref()) {
-        return;
+    if remote_refresh_allowed(&CredentialStore::default(), origin_url(&root).as_deref()) {
+        refresh_remote_refs_at_root(&root);
     }
+}
+
+fn refresh_remote_refs_at_root(root: &Path) {
     let remote = run_git(
-        &root,
+        root,
         &[
             "for-each-ref",
             "--points-at=HEAD",
@@ -827,10 +841,10 @@ pub fn refresh_remote_refs(cwd: &Path) {
     }) else {
         return;
     };
-    let lock = repo_lock(&root);
+    let lock = repo_lock(root);
     let Ok(_guard) = lock.try_lock() else { return };
     let _ = run_git_with_env(
-        &root,
+        root,
         &[
             "fetch",
             "--no-prune",
@@ -879,13 +893,16 @@ pub fn upstream_status(cwd: &Path) -> (Option<String>, u64, u64) {
 }
 
 fn branches(root: &Path, prefix: &str) -> Vec<String> {
-    let Ok(raw) = run_git(
-        root,
-        &["for-each-ref", "--format=%(refname)", prefix],
-        STATUS_TIMEOUT,
-    ) else {
-        return Vec::new();
-    };
+    short_ref_names(&ref_names(root, &[prefix]), prefix)
+}
+
+fn ref_names(root: &Path, prefixes: &[&str]) -> String {
+    let mut args = vec!["for-each-ref", "--format=%(refname)"];
+    args.extend_from_slice(prefixes);
+    run_git(root, &args, STATUS_TIMEOUT).unwrap_or_default()
+}
+
+fn short_ref_names(raw: &str, prefix: &str) -> Vec<String> {
     // 显示名只去掉当前列表的命名空间，不能用 Git 为消歧而生成的“短名”拼回完整引用。
     let prefix = format!("{prefix}/");
     let mut out: Vec<String> = raw

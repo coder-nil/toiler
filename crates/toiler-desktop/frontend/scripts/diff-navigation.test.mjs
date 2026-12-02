@@ -3,7 +3,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { diffNavigationMarks, diffNavigationScrollTop, findDiffNavigationRow } = await jiti.import("../lib/diff-navigation.ts");
+const { diffNavigationMarks, diffNavigationScrollTop, findDiffNavigationRow, resolveDiffNavigationViewport } = await jiti.import("../lib/diff-navigation.ts");
 
 const row = (top, bottom, removed = false, added = false) => ({ top, bottom, removed, added });
 
@@ -24,6 +24,27 @@ test("跳转将行置于可见内容中间，首尾及无溢出时限制滚动�
   assert.equal(diffNavigationScrollTop(row(210, 250), 500, viewportHeight), 180);
   assert.equal(diffNavigationScrollTop(row(480, 500), 500, viewportHeight), 400);
   assert.equal(diffNavigationScrollTop(row(10, 20), 50, viewportHeight), 0);
+});
+
+test("拖动视口以实际滑块位置换算滚动量，首尾不会越界", () => {
+  const viewport = resolveDiffNavigationViewport(500, 100, 160);
+  assert.equal(viewport.height, 20);
+  assert.equal(viewport.top, 32);
+  assert.equal(viewport.scrollTopAt(viewport.top), 160);
+  assert.equal(viewport.scrollTopAt(viewport.top + 10), 210);
+  assert.equal(viewport.scrollTopAt(-10), 0);
+  assert.equal(viewport.scrollTopAt(100), 400);
+});
+
+test("最小尺寸的滑块仍可拖到补丁底部，无溢出时不会滚动", () => {
+  const tiny = resolveDiffNavigationViewport(10_000, 100, 9_900);
+  assert.equal(tiny.height, 2);
+  assert.equal(tiny.top, 98);
+  assert.equal(tiny.scrollTopAt(tiny.top), 9_900);
+  const full = resolveDiffNavigationViewport(50, 100, 0);
+  assert.equal(full.height, 100);
+  assert.equal(full.top, 0);
+  assert.equal(full.scrollTopAt(3), 0);
 });
 
 test("差异标记分别绘制两侧并合并相邻区间，不标记上下文行", () => {

@@ -637,7 +637,7 @@ Qoder CN 使用相同响应外形，但模型定义来自官方 `model/list`，�
 | `POST /api/models-config/refresh` | ✅ | Toiler 扩展：刷新内置 API Key 或已实现订阅供应商的远端目录，缓存并注入运行时，保留用户配置与白名单 |
 | `POST /api/models-config/test` | ✅ | 真跑一次补全 → `{ok,latencyMs,status,responseText}` |
 | `GET /api/models-config/catalog` | ⚠️ | models.dev 目录已砍，返回空表 + `note` |
-| `GET /api/git?cwd=` | ✅ | 分支/上游/增删/未跟踪/凭据类型/进行中的操作；`tags` 是 toiler 追加的字段（见差异 22） |
+| `GET /api/git?cwd=&localOnly=` | ✅ | 分支/上游/增删/未跟踪/凭据类型/进行中的操作；`tags` 是 toiler 追加的字段（见差异 22）。可选 `localOnly=true` 跳过获取远程引用，用本地跟踪引用照常计算 `ahead` / `behind`，响应字段不变。Git 操作区在首屏和自动重读时使用此模式，手动刷新仍使用默认行为。 |
 | `POST /api/git` | ✅ | pi 的 20 个动作（含 `merge_branch`、`*_remote_branch`、`*_branch`）+ toiler 追加的 `create_tag` / `delete_tag` / `push_tag` / `push_tags`（见差异 22、23），返回操作后的状态。`commit` 在仓库锁内拒绝未解决冲突或正在进行的 Git 操作，获取已配置的上游分支后才提交；只自动快进，不自动搁置、合并分叉或变基。检查或快进失败时不创建用户提交。没有上游的分支仍可本地提交。手填凭据只有 `credentialRemote` 匹配实际获取 URL 才使用，否则取该 URL 的已存凭据或交给 Git 凭据助手。 |
 | `GET /api/git/status?cwd=` | ✅ | `{isGitRepository,repositoryRoot,files[],additions,deletions}` |
 | `GET /api/git/diff?cwd=&path=` | ✅ | `{supported,status?,patch?}`；未跟踪文件会合成补丁 |
@@ -651,7 +651,7 @@ Qoder CN 使用相同响应外形，但模型定义来自官方 `model/list`，�
 | `GET /api/git/commit?cwd=&hash=` | ✅ | Toiler 扩展：接受完整提交哈希，返回上面的提交字段及 `authorEmail`、`message`、`files:[{status,path,oldPath}]`、`containingBranches:[{name,isTip}]`。分支列表涵盖从分支顶端可达该提交的本地和远程跟踪引用（`name` 为全名，`isTip` 表示引用直接指向该提交），不包含标签或符号别名。合并提交的文件变更以第一父提交为基准；根提交以空树为基准。历史三接口仅允许访问授权仓库，不写工作区、不联网 |
 | `POST /api/git/history-action` | ✅ | Toiler 扩展：`{cwd,hash,expectedBranch,expectedHead,action:"cherry_pick"}` 或 `{cwd,hash,expectedBranch,expectedHead,action:"reset",mode:"soft"\|"mixed"\|"hard"\|"keep"}` → `{ok:true}`。提交哈希须完整，`expectedBranch` 是当前检出的 `refs/heads/…`，`expectedHead` 为操作前 HEAD 的完整哈希；在仓库锁内检查两者仍一致，且没有进行中的 Git 操作。优选合并提交不指定主线，因此由 Git 拒绝；冲突时保留 Git 的冲突状态供继续或中止。不切换分支、不联网、不推送。 |
 | `POST /api/git/commit-message` | ✅ | NDJSON：`update` → `done`（失败 `error`）；用 `settings.json` 的默认模型，按请求的 `locale`（`zh-CN` / `en`，缺省 `en`）明确要求标题摘要和正文的输出语言 |
-| `GET/POST/DELETE /api/worktrees` | ✅ | 列出 / 新建（`action:"checkout"` 走切分支）/ 删除（脏工作区 409 + `dirty:true`）；GET 额外返回当前工作树分支相对本地上游引用的 `branchSync: {ahead,behind}`，没有上游或不是工作树根目录时为 `null`。`GET /api/git` 和 `GET /api/worktrees` 尝试先获取当前分支的上游远程引用，失败时用本地已有引用；`GET /api/git/status` 不联网 |
+| `GET/POST/DELETE /api/worktrees` | ✅ | 列出 / 新建（`action:"checkout"` 走切分支）/ 删除（脏工作区 409 + `dirty:true`）；GET 额外返回当前工作树分支相对本地上游引用的 `branchSync: {ahead,behind}`，没有上游或不是工作树根目录时为 `null`。默认 `GET /api/git` 和 `GET /api/worktrees` 尝试先获取当前分支的上游远程引用，失败时用本地已有引用；`GET /api/git/status` 不联网 |
 | `GET/PUT/PATCH/DELETE /api/projects` | ✅ | 用 toiler 自己的 `<appDir>/work.sqlite`（`~/.agents/toiler/work.sqlite`）；接口形状与 pi 一致，但**不再共库** |
 | `GET/POST /api/project-trust` | ✅ | `{requiresTrust,trusted}`；`trust.json` 与 pi 同格式 |
 | `GET /api/plugins?cwd=` | ⚠️ | 只读：列 `settings.json` 的 `packages` + 安装状态 + 包内资源；安装根只认 toiler 自己的 agent 目录（见差异 19） |

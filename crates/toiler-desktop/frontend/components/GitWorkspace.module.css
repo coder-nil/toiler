@@ -42,8 +42,9 @@
 .diffNavigation > svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .diffNavigationRemoved { fill:var(--danger); }
 .diffNavigationAdded { fill:var(--live); }
-.diffNavigationViewport { position:absolute; inset-inline:1px; min-height:2px; border:1px solid color-mix(in srgb, var(--accent) 70%, var(--border)); border-radius:var(--radius-xs); background:color-mix(in srgb, var(--accent) 16%, transparent); pointer-events:none; }
-.splitPatch tr[data-diff-target] .patchCell { box-shadow:inset 0 1px var(--accent), inset 0 -1px var(--accent); }
+.diffNavigationViewport { position:absolute; inset-inline:1px; border:1px solid color-mix(in srgb, var(--accent) 70%, var(--border)); border-radius:var(--radius-xs); background:color-mix(in srgb, var(--accent) 16%, transparent); cursor:grab; touch-action:none; }
+.diffNavigation[data-dragging], .diffNavigation[data-dragging] .diffNavigationViewport { cursor:grabbing; }
+.diffNavigationViewport:hover, .diffNavigation[data-dragging] .diffNavigationViewport { background:color-mix(in srgb, var(--accent) 28%, transparent); }
 .filePaths td, .patchHunk { padding:3px 10px; background:var(--bg-panel); color:var(--text-muted); white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
 .patchCell { padding:0; vertical-align:top; }
 .patchCell[data-type="removed"] { background:color-mix(in srgb, var(--danger) 12%, var(--bg)); --diff-marker:var(--danger); }
