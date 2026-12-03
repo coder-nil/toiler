@@ -7,6 +7,7 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { GitWorkspace } from "./GitWorkspace";
+import { GitRepositoryPicker, type GitRepositoryDirectory } from "./GitRepositoryPicker";
 import type { GitConflictEditorHandle } from "./GitConflictEditor";
 import { TabBar, type Tab } from "./TabBar";
 import { openFileTab, markFileTabRevealHandled, renameFileTab, saveFileViewerState, saveFileDirtyState } from "./file-tab-state";
@@ -23,7 +24,7 @@ import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useAudio } from "@/hooks/useAudio";
 import { copyText } from "@/lib/clipboard";
 import { getBannerEnabled, setBannerEnabled } from "@/lib/banner-preference";
-import { getFileName } from "@/lib/file-paths";
+import { encodeFilePathForApi, getFileName } from "@/lib/file-paths";
 import type { FileOpenLocation } from "@/lib/file-links";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import {
@@ -175,6 +176,12 @@ export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [gitWorkspace, setGitWorkspace] = useState<{ cwd: string; contextCwd: string } | null>(null);
+  const [gitRepositoryChoices, setGitRepositoryChoices] = useState<{
+    cwd: string;
+    repositories: GitRepositoryDirectory[];
+    truncated: boolean;
+  } | null>(null);
+  const gitRepositoryRequestRef = useRef<AbortController | null>(null);
   const [gitWorkspaceRefreshKey, setGitWorkspaceRefreshKey] = useState(0);
   const gitEntryRef = useRef<HTMLElement | null>(null);
   const conflictEditorRef = useRef<GitConflictEditorHandle>(null);
@@ -1094,16 +1101,59 @@ export function AppShell() {
     setConsoleOpen((current) => !current);
   }, [activeCwd, newSessionCwd, selectedSession?.cwd, terminalCwds]);
 
+  // 侧栏可以切换工作树而保留当前聊天，快捷键应跟随文件浏览器而非聊天的 cwd。
+  const gitShortcutCwd = activeCwd ?? selectedSession?.cwd ?? newSessionCwd;
+  useLayoutEffect(() => {
+    setGitRepositoryChoices(null);
+    return () => {
+      gitRepositoryRequestRef.current?.abort();
+      gitRepositoryRequestRef.current = null;
+    };
+  }, [gitShortcutCwd, gitWorkspace]);
+
+  const handleGitShortcut = async () => {
+    // 子仓库工作区也应由同一快捷键关闭，而不是打开项目根的工作区。
+    if (gitWorkspace) {
+      closeGitWorkspace();
+      return;
+    }
+    const cwd = gitShortcutCwd;
+    if (!cwd || gitRepositoryRequestRef.current || gitRepositoryChoices) return;
+
+    const request = new AbortController();
+    gitRepositoryRequestRef.current = request;
+    try {
+      const response = await fetch(`/api/files/${encodeFilePathForApi(cwd)}?type=git-repositories`, {
+        signal: request.signal,
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { repositories, truncated } = await response.json() as {
+        repositories: GitRepositoryDirectory[];
+        truncated: boolean;
+      };
+      if (request.signal.aborted) return;
+      if (repositories.length > 1) {
+        setGitRepositoryChoices({ cwd, repositories, truncated });
+      } else {
+        const [repository] = repositories;
+        toggleGitWorkspace(repository && repository.relativePath !== "." ? repository.path : cwd, cwd);
+      }
+    } catch {
+      // 保留原入口的错误提示（未安装 Git、目录已移除等）。
+      if (!request.signal.aborted) toggleGitWorkspace(cwd, cwd);
+    } finally {
+      if (gitRepositoryRequestRef.current === request) gitRepositoryRequestRef.current = null;
+    }
+  };
+
   // Global keyboard shortcuts (handles Esc, Ctrl/Cmd+N, Ctrl/Cmd+B, Ctrl/Cmd+` etc.)
   useGlobalKeyboardShortcuts({
     onNewSession: (cwd: string) => handleNewSession(`kb-${Date.now()}`, cwd),
     onToggleSidebar: handleSidebarToggle,
     onToggleConsole: handleOpenConsole,
     onOpenDirectory: () => setOpenDirectoryRequest((value) => value + 1),
-    onToggleGitWorkspace: () => {
-      const cwd = selectedSession?.cwd ?? newSessionCwd ?? activeCwd;
-      if (cwd) toggleGitWorkspace(cwd, cwd);
-    },
+    onToggleGitWorkspace: handleGitShortcut,
     gitWorkspaceOpen: Boolean(gitWorkspace),
     activeCwd,
   });
@@ -2361,6 +2411,19 @@ export function AppShell() {
         {gitWorkspace && <GitWorkspace key={gitWorkspace.cwd} cwd={gitWorkspace.cwd}
           sessionId={selectedSession?.id ?? null} sidebarOpen={sidebarOpen} refreshKey={gitWorkspaceRefreshKey}
           conflictEditorRef={conflictEditorRef} onToggleSidebar={handleSidebarToggle} onClose={closeGitWorkspace} onChanged={refreshAfterGitChange} />}
+        {!gitWorkspace && gitRepositoryChoices && gitRepositoryChoices.cwd === gitShortcutCwd && (
+          <GitRepositoryPicker
+            cwd={gitRepositoryChoices.cwd}
+            repositories={gitRepositoryChoices.repositories}
+            truncated={gitRepositoryChoices.truncated}
+            onCancel={() => setGitRepositoryChoices(null)}
+            onSelect={(repository) => {
+              const { cwd } = gitRepositoryChoices;
+              setGitRepositoryChoices(null);
+              toggleGitWorkspace(repository.relativePath === "." ? cwd : repository.path, cwd);
+            }}
+          />
+        )}
       </div>
 
       <div

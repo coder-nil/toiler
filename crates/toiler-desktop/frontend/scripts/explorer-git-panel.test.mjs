@@ -17,11 +17,12 @@ const panel = await read("components/GitPanel.tsx");
 const remoteControls = await read("components/GitRemoteControls.tsx");
 const pushDialog = await read("components/GitPushDialog.tsx");
 const workspace = await read("components/GitWorkspace.tsx");
+const repositoryPicker = await read("components/GitRepositoryPicker.tsx");
 const history = await read("components/GitHistoryPanel.tsx");
 const conflictEditor = await read("components/GitConflictEditor.tsx");
 const explorer = sidebar.match(/<section className=\{styles\.explorer\}[\s\S]*?<\/section>/)?.[0];
 
-test("Ctrl/Cmd+G 切换 Git 工作区，与侧栏入口用同一个 cwd", () => {
+test("Ctrl/Cmd+G 从当前文件浏览器目录查找仓库，已打开工作区时直接关闭", () => {
   assert.equal(PRIMARY_SHORTCUT_BINDINGS.toggleGitWorkspace.code, "KeyG");
   const item = KEYBOARD_SHORTCUTS.find((shortcut) => shortcut.id === "toggle-git-workspace");
   assert.ok(item);
@@ -32,7 +33,26 @@ test("Ctrl/Cmd+G 切换 Git 工作区，与侧栏入口用同一个 cwd", () => 
   const evt = { key: "g", code: "KeyG", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
   assert.equal(matchesPrimaryShortcut(evt, "toggleGitWorkspace"), true);
   assert.equal(matchesPrimaryShortcut({ ...evt, shiftKey: true }, "toggleGitWorkspace"), false);
-  assert.match(shell, /onToggleGitWorkspace: \(\) => \{\s*const cwd = selectedSession\?\.cwd \?\? newSessionCwd \?\? activeCwd;\s*if \(cwd\) toggleGitWorkspace\(cwd, cwd\);/);
+  assert.equal(matchesPrimaryShortcut({ ...evt, metaKey: false, ctrlKey: true }, "toggleGitWorkspace"), true);
+  assert.match(shell, /const gitShortcutCwd = activeCwd \?\? selectedSession\?\.cwd \?\? newSessionCwd/);
+  assert.match(shell, /onToggleGitWorkspace: handleGitShortcut/);
+  assert.match(shell, /if \(gitWorkspace\) \{\s*closeGitWorkspace\(\);\s*return;\s*\}/);
+  assert.match(shell, /fetch\(`\/api\/files\/\$\{encodeFilePathForApi\(cwd\)\}\?type=git-repositories`/);
+});
+
+test("快捷键在多仓库时弹出目录选择，单仓库直达，未发现仓库保留原入口", () => {
+  assert.match(shell, /if \(request\.signal\.aborted\) return;\s*if \(repositories\.length > 1\) \{\s*setGitRepositoryChoices\(\{ cwd, repositories, truncated \}\);/);
+  assert.match(shell, /toggleGitWorkspace\(repository && repository\.relativePath !== "\." \? repository\.path : cwd, cwd\)/);
+  assert.match(shell, /gitRepositoryChoices\.cwd === gitShortcutCwd && \(\s*<GitRepositoryPicker/);
+  assert.match(shell, /onSelect=\{\(repository\) => \{[\s\S]*?toggleGitWorkspace\(repository\.relativePath === "\." \? cwd : repository\.path, cwd\)/);
+  assert.match(repositoryPicker, /showModal\(\)/);
+  assert.match(repositoryPicker, /onCancel=\{\(event\) => \{ event\.preventDefault\(\); cancel\(\); \}\}/);
+  assert.match(repositoryPicker, /repositories\.map\(\(repository\)[\s\S]*?onSelect\(repository\)/);
+});
+
+test("仓库选择弹窗的 Esc 不触发全局中断对话", async () => {
+  const shortcuts = await read("hooks/useKeyboardShortcuts.ts");
+  assert.match(shortcuts, /closest\("[^"\n]*\[data-git-repository-picker\][^"\n]*"\)\) return;[\s\S]*?if \(e\.key === "Escape"\)/);
 });
 
 test("侧栏项目和子仓库入口打开同一个 Git 工作区，不替换文件树", () => {

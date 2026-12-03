@@ -548,6 +548,11 @@ Qoder CN 使用相同响应外形，但模型定义来自官方 `model/list`，�
   cwd 必须是允许根中的绝对目录，并通过 realpath 判定；Git 仓库按 `.gitignore` 枚举，
   否则有限深度扫描（不跟随目录符号链接）。与 pi 的差异：当前不缓存索引，
   权限每次重新检查；扫描有时间、条目数量和深度上限。
+- `GET /api/files/[...path]?type=git-repositories`（Toiler 扩展）：返回
+  `{repositories:[{path,relativePath}],truncated:boolean}`，用于文件浏览器的 Git 工作区快捷键。
+  以允许根校验过的目标目录做广度优先扫描，包含目标目录自身（相对路径为 `.`），
+  按相对路径排序。识别 `.git` 目录或文件，跳过文件浏览器固定忽略项，不跟随子目录符号链接。
+  最多枚举 50,000 个目录项，按 2 秒时间预算截断；不运行 Git 命令。
 - `GET/POST /api/checkpoints`：`501 {error:"…中文说明…"}`，尚无工作区文件快照或回滚。
   **不伪造 checkpoint id**；前端发送消息仍保留尽力而为的调用，不影响正常对话。
 - `POST /api/skills/check`：`{cwd, package?, scope?}` →

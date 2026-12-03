@@ -30,7 +30,7 @@ interface UseGlobalKeyboardShortcutsOptions {
   onToggleConsole?: () => void;
   /** Called when Ctrl/Cmd+O is pressed to open the directory picker. */
   onOpenDirectory?: () => void;
-  /** Called when Ctrl/Cmd+G is pressed to toggle the Git workspace. */
+  /** 打开 Git 工作区或选择仓库；已有工作区时关闭它。 */
   onToggleGitWorkspace?: () => void;
   /** Git 工作区打开时，Esc 不得中断后台对话。 */
   gitWorkspaceOpen: boolean;
@@ -47,7 +47,7 @@ interface UseGlobalKeyboardShortcutsOptions {
  *   Ctrl/Cmd+B   – 显示或隐藏侧边栏
  *   Ctrl/Cmd+`   – toggle the console
  *   Ctrl/Cmd+O   – open the directory picker
- *   Ctrl/Cmd+G   – toggle the Git workspace for the active project
+ *   Ctrl/Cmd+G   – 选择仓库或切换 Git 工作区
  *
  * Note: Esc inside <textarea> or <input> is deliberately NOT handled here.
  * ChatInput manages its own Esc logic (closing slash / @ file menus, stopping
@@ -61,8 +61,8 @@ export function useGlobalKeyboardShortcuts(
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      // 提交菜单和重置对话框自己处理键盘，Esc 不应中断后台的会话。
-      if (e.target instanceof Element && e.target.closest("[data-git-history-action]")) return;
+      // Git 菜单和弹窗自己处理键盘，Esc 不应中断后台的会话。
+      if (e.target instanceof Element && e.target.closest("[data-git-history-action], [data-git-repository-picker]")) return;
       // ---- Esc: stop agent ----
       if (e.key === "Escape") {
         // 捕获阶段先于 Git 面板的处理器；直接放行，让菜单、确认框或工作区处理 Esc。
@@ -109,11 +109,11 @@ export function useGlobalKeyboardShortcuts(
         return;
       }
 
-      // ---- Ctrl/Cmd+G: toggle Git workspace ----
+      // ---- Ctrl/Cmd+G：选择仓库或切换 Git 工作区 ----
       if (matchesPrimaryShortcut(e, "toggleGitWorkspace")) {
         if (!onToggleGitWorkspace) return;
         e.preventDefault();
-        onToggleGitWorkspace();
+        if (!e.repeat) onToggleGitWorkspace();
       }
     };
 

@@ -274,6 +274,48 @@ async fn files_list_hides_ignored_names_and_marks_git_roots() {
 }
 
 #[tokio::test]
+async fn files_git_repositories_finds_root_and_collapsed_subdirectories() {
+    // AppShell 的 Ctrl/Cmd+G 依赖项目根、未展开的子仓库及用于区分同名目录的相对路径。
+    let root = fixture_root("git-repositories");
+    let project = root.join("workspace %");
+    let nested = Path::new("packages").join("仓库");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::fs::create_dir_all(project.join(&nested).join(".git")).unwrap();
+    std::fs::create_dir_all(project.join("worktree")).unwrap();
+    std::fs::write(project.join("worktree/.git"), "gitdir: elsewhere\n").unwrap();
+    std::fs::create_dir_all(project.join("node_modules/ignored/.git")).unwrap();
+    std::fs::create_dir_all(project.join("ordinary")).unwrap();
+    let outside = root.join("outside");
+    std::fs::create_dir_all(outside.join(".git")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, project.join("linked")).unwrap();
+
+    let router = app(&project, &project);
+    let list_url = |path: &Path| format!("/api/files/{}?type=git-repositories", encode_path(path));
+    let listing = get(router.clone(), &list_url(&project)).await;
+    assert_eq!(listing.status, StatusCode::OK, "{}", listing.text());
+    let simplified = |path: &Path| toiler_server::paths::simplified(&path.to_string_lossy());
+    assert_eq!(
+        listing.json(),
+        json!({"repositories": [
+            {"relativePath": ".", "path": simplified(&project)},
+            {"relativePath": nested, "path": simplified(&project.join(&nested))},
+            {"relativePath": "worktree", "path": simplified(&project.join("worktree"))},
+        ], "truncated": false})
+    );
+
+    let one = get(router.clone(), &list_url(&project.join("packages"))).await;
+    assert_eq!(one.status, StatusCode::OK, "{}", one.text());
+    assert_eq!(one.json()["repositories"].as_array().unwrap().len(), 1);
+    let none = get(router.clone(), &list_url(&project.join("ordinary"))).await;
+    assert_eq!(none.status, StatusCode::OK, "{}", none.text());
+    assert_eq!(none.json()["repositories"], json!([]));
+    let denied = get(router, &list_url(&outside)).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.text());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn files_list_and_read_project_paths_from_directory_picker() {
     // FileExplorer：项目可手动输入，也可选择 `/api/cwd/browse` 返回的 realpath。
     // Windows 下这两种形式分别覆盖普通盘符路径和 `\\?\` 扩展路径。

@@ -1,7 +1,7 @@
 //! `/api/files/[...path]` —— 文件读写、目录列举、预览与变更推送。
 //!
 //! 契约事实来源是 pi 的 `app/api/files/[...path]/route.ts`（29KB，从编译产物
-//! 与源码逐条对齐）。GET 的 `type` 有六种，全部实现：
+//! 与源码逐条对齐）。除 pi 的六种 GET `type` 外，Toiler 另有仓库目录枚举：
 //!
 //! | `type` | 行为 |
 //! |---|---|
@@ -11,6 +11,7 @@
 //! | `meta` | `{size, language, mime, previewKind}`（前端轮询用） |
 //! | `preview` | DOCX → HTML 页面；其它类型 400 |
 //! | `watch` | SSE，命名事件 `connected` / `change` |
+//! | `git-repositories` | 限量枚举当前目录及子目录的 Git 根，用于快捷键选择 |
 //!
 //! 写侧（阶段 5 补）：
 //!
@@ -30,9 +31,10 @@
 //! 授权分两层，与 pi 的 `getAllowedFileRoots` 对齐：先词法包含，再 realpath 包含
 //! （后者挡住「允许根里的符号链接逃逸」）。
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -82,11 +84,19 @@ const IGNORED_NAMES: &[&str] = &[
 /// 目录列举里一律隐藏的后缀（pi 的 `IGNORED_SUFFIXES`）。
 const IGNORED_SUFFIXES: &[&str] = &[".pyc"];
 
-const FILE_REQUEST_TYPES: &[&str] = &["list", "read", "download", "meta", "preview", "watch"];
+const FILE_REQUEST_TYPES: &[&str] = &[
+    "list",
+    "read",
+    "download",
+    "meta",
+    "preview",
+    "watch",
+    "git-repositories",
+];
 
 #[derive(Debug, Deserialize, Default)]
 pub struct FileParams {
-    /// 六种 `type` 之一，缺省 `list`。
+    /// 缺省 `list`。
     #[serde(rename = "type")]
     kind: Option<String>,
     /// `list` 时是否隐藏点开头的条目（前端只在项目根传 `true`）。
@@ -355,7 +365,8 @@ async fn serve(state: &AppState, path: &str, params: FileParams, headers: &Heade
     // 会话引用只授权具体文件，不能枚举目录。未通过词法校验或引用授权前，
     // 不查目标的元数据，避免仅凭一条未授权 UNC 路径就访问网络共享。
     let allowed_by_reference = || {
-        raw_type != "list" && referenced_by_session(state, params.session_id.as_deref(), &target)
+        !matches!(raw_type, "list" | "git-repositories")
+            && referenced_by_session(state, params.session_id.as_deref(), &target)
     };
     if !in_roots && !allowed_by_reference() {
         return forbidden("Access denied");
@@ -382,11 +393,21 @@ async fn serve(state: &AppState, path: &str, params: FileParams, headers: &Heade
             }
             watch(target).await
         }
-        "list" => {
+        "list" | "git-repositories" => {
             if !matches!(&meta, Some(m) if m.is_dir()) {
                 return match meta {
                     Some(_) => bad_request("Not a directory"),
                     None => not_found("Not found"),
+                };
+            }
+            if raw_type == "git-repositories" {
+                return match tokio::task::spawn_blocking(move || git_repositories(&target)).await {
+                    Ok(Ok(listing)) => Json(listing).into_response(),
+                    _ => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": "Repository scan failed" })),
+                    )
+                        .into_response(),
                 };
             }
             let hide_dot_dirs = params.hide_dot_dirs.as_deref() == Some("true");
@@ -634,6 +655,64 @@ fn parse_range(raw: &str, size: u64) -> Option<(u64, u64)> {
     Some((start, end.min(size - 1)))
 }
 
+fn ignored_entry_name(name: &str) -> bool {
+    IGNORED_NAMES.contains(&name) || IGNORED_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
+fn git_repositories(root: &Path) -> std::io::Result<serde_json::Value> {
+    // 广度优先：大型目录达到扫描上限时，优先保留离项目根更近的仓库。
+    // 不跟随符号链接，也不读取 .git 文件内容；工作树和子模块用普通 .git 文件。
+    const MAX_ENTRIES: usize = 50_000;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut pending = VecDeque::from([root.to_path_buf()]);
+    let mut repositories = Vec::new();
+    let mut visited = 0;
+    let mut truncated = false;
+    while let Some(dir) = pending.pop_front() {
+        if Instant::now() >= deadline {
+            truncated = true;
+            break;
+        }
+        if std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_dir() || m.is_file()) {
+            let relative = dir.strip_prefix(root).expect("扫描只在根目录下进行");
+            repositories.push((relative.to_string_lossy().into_owned(), dir.clone()));
+        }
+        if visited >= MAX_ENTRIES {
+            truncated = true;
+            continue;
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if dir == root => return Err(error),
+            Err(_) => continue,
+        };
+        for entry in entries {
+            if visited >= MAX_ENTRIES || Instant::now() >= deadline {
+                truncated = true;
+                break;
+            }
+            visited += 1;
+            let Ok(entry) = entry else { continue };
+            if !ignored_entry_name(&entry.file_name().to_string_lossy())
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                pending.push_back(entry.path());
+            }
+        }
+    }
+    repositories.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    let repositories: Vec<_> = repositories
+        .into_iter()
+        .map(|(relative, dir)| {
+            json!({
+                "path": crate::paths::simplified(&dir.to_string_lossy()),
+                "relativePath": if relative.is_empty() { "." } else { relative.as_str() },
+            })
+        })
+        .collect();
+    Ok(json!({ "repositories": repositories, "truncated": truncated }))
+}
+
 fn list_dir(target: &Path, hide_dot_dirs: bool) -> Response {
     let Ok(entries) = std::fs::read_dir(target) else {
         return (
@@ -647,9 +726,7 @@ fn list_dir(target: &Path, hide_dot_dirs: bool) -> Response {
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
             // 忽略名单与点开头过滤顺序与 pi 一致：先按名字过滤，再过 hideDotDirs。
-            if IGNORED_NAMES.contains(&name.as_str())
-                || IGNORED_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
-            {
+            if ignored_entry_name(&name) {
                 return None;
             }
             if hide_dot_dirs && name.starts_with('.') {
