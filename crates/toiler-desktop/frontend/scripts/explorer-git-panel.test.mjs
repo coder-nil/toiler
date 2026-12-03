@@ -49,6 +49,14 @@ test("Git 工作区整层隐藏聊天，保留聊天布局及返回入口", () =
   assert.match(workspace, /onClick=\{onClose\}[\s\S]*?gitWorkspace\.back/);
 });
 
+test("Git 工作区打开时，全局 Esc 放行给本地处理器而不中断对话", async () => {
+  const shortcuts = await read("hooks/useKeyboardShortcuts.ts");
+  assert.match(shell, /useGlobalKeyboardShortcuts\(\{[\s\S]*?gitWorkspaceOpen: Boolean\(gitWorkspace\)/);
+  assert.match(shortcuts, /if \(e\.key === "Escape"\) \{\s*\/\/[^\n]*\n\s*if \(gitWorkspaceOpen \|\| !globalAbortHandler\) return;[\s\S]*?e\.preventDefault\(\);\s*globalAbortHandler\(\);/);
+  assert.match(shortcuts, /\}, \[activeCwd, gitWorkspaceOpen,/);
+  assert.match(workspace, /if \(event\.key !== "Escape" \|\| event\.defaultPrevented\) return;\s*event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*onClose\(\);/);
+});
+
 test("Git 工作区复用差异区并刷新侧栏", () => {
   assert.match(workspace, /refreshTarget=\{refreshTarget\}/);
   assert.match(panel, /refreshTarget && createPortal\([\s\S]*?t\("git\.refreshStatus"\)[\s\S]*?refreshTarget,/);

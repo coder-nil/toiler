@@ -500,6 +500,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [branchMenuPosition, setBranchMenuPosition] = useState<BranchMenuPosition | null>(null);
   const [wtError, setWtError] = useState<string | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
+  const [pendingSync, setPendingSync] = useState<{ action: "pull" | "push"; cwd: string } | null>(null);
   const [wtConfirmRemove, setWtConfirmRemove] = useState<string | null>(null);
   const [worktreeLoadingCwd, setWorktreeLoadingCwd] = useState<string | null>(null);
   const wtDropdownRef = useRef<HTMLDivElement>(null);
@@ -1149,6 +1150,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       body.branch = branch;
     }
     setWtBusy(true);
+    if (action === "pull" || action === "push") setPendingSync({ action, cwd });
     setWtError(null);
     setBranchMenu(null);
     setRemoteBranchMenu(null);
@@ -1168,6 +1170,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     } catch (error) {
       setWtError(error instanceof Error ? error.message : String(error));
     } finally {
+      setPendingSync(null);
       setWtBusy(false);
     }
   }, [wtBusy]);
@@ -1768,6 +1771,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   disabled={wtBusy || worktreeLoadingCwd === selectedCwd || !selectedCwd}
                   title={label}
                   aria-label={label}
+                  aria-busy={pendingSync?.action === action && pendingSync.cwd === selectedCwd}
                   style={{
                     position: "absolute",
                     top: 0,
@@ -1788,7 +1792,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   onMouseEnter={(event) => { if (!event.currentTarget.disabled) event.currentTarget.style.background = "var(--bg-hover)"; }}
                   onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; }}
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{icon}</svg>
+                  {pendingSync?.action === action && pendingSync.cwd === selectedCwd
+                    ? <LoaderCircle className={styles.spinner} size={13} strokeWidth={2} aria-hidden="true" />
+                    : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icon}</svg>}
                 </button>
               ))}
               {/* Git 面板入口。放在分支这一行：它就是这个项目 git 状态的入口，

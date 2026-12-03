@@ -1104,6 +1104,7 @@ export function AppShell() {
       const cwd = selectedSession?.cwd ?? newSessionCwd ?? activeCwd;
       if (cwd) toggleGitWorkspace(cwd, cwd);
     },
+    gitWorkspaceOpen: Boolean(gitWorkspace),
     activeCwd,
   });
 

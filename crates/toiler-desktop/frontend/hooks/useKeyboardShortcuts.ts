@@ -32,6 +32,8 @@ interface UseGlobalKeyboardShortcutsOptions {
   onOpenDirectory?: () => void;
   /** Called when Ctrl/Cmd+G is pressed to toggle the Git workspace. */
   onToggleGitWorkspace?: () => void;
+  /** Git 工作区打开时，Esc 不得中断后台对话。 */
+  gitWorkspaceOpen: boolean;
   /** The currently selected project directory (sidebar cwd). */
   activeCwd?: string | null;
 }
@@ -55,7 +57,11 @@ interface UseGlobalKeyboardShortcutsOptions {
 export function useGlobalKeyboardShortcuts(
   options: UseGlobalKeyboardShortcutsOptions,
 ): void {
+<<<<<<< Updated upstream
   const { onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, activeCwd } = options;
+=======
+  const { onNewSession, onShowSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, gitWorkspaceOpen, activeCwd } = options;
+>>>>>>> Stashed changes
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
@@ -63,7 +69,8 @@ export function useGlobalKeyboardShortcuts(
       if (e.target instanceof Element && e.target.closest("[data-git-history-action]")) return;
       // ---- Esc: stop agent ----
       if (e.key === "Escape") {
-        if (!globalAbortHandler) return;
+        // 捕获阶段先于 Git 面板的处理器；直接放行，让菜单、确认框或工作区处理 Esc。
+        if (gitWorkspaceOpen || !globalAbortHandler) return;
 
         const tag = (e.target as HTMLElement)?.tagName;
         // Let textarea/input handle Esc internally (ChatInput menus / stop).
@@ -117,5 +124,9 @@ export function useGlobalKeyboardShortcuts(
     // Capture before editor/input handlers can stop propagation of browser-level shortcuts.
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
+<<<<<<< Updated upstream
   }, [activeCwd, onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
+=======
+  }, [activeCwd, gitWorkspaceOpen, onNewSession, onShowSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
+>>>>>>> Stashed changes
 }
