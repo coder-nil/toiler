@@ -57,11 +57,7 @@ interface UseGlobalKeyboardShortcutsOptions {
 export function useGlobalKeyboardShortcuts(
   options: UseGlobalKeyboardShortcutsOptions,
 ): void {
-<<<<<<< Updated upstream
-  const { onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, activeCwd } = options;
-=======
-  const { onNewSession, onShowSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, gitWorkspaceOpen, activeCwd } = options;
->>>>>>> Stashed changes
+  const { onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace, gitWorkspaceOpen, activeCwd } = options;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
@@ -124,9 +120,5 @@ export function useGlobalKeyboardShortcuts(
     // Capture before editor/input handlers can stop propagation of browser-level shortcuts.
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-<<<<<<< Updated upstream
-  }, [activeCwd, onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
-=======
-  }, [activeCwd, gitWorkspaceOpen, onNewSession, onShowSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
->>>>>>> Stashed changes
+  }, [activeCwd, gitWorkspaceOpen, onNewSession, onToggleSidebar, onToggleConsole, onOpenDirectory, onToggleGitWorkspace]);
 }

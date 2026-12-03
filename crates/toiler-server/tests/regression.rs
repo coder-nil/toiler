@@ -4058,6 +4058,145 @@ async fn git_push_preview_pins_the_destination_and_commit() {
     std::fs::remove_dir_all(sandbox).unwrap();
 }
 
+/// 「远程」选择器维护本地配置，并将获取、拉取、推送和标签操作指向选中的地址。
+#[tokio::test]
+async fn git_panel_manages_and_uses_selected_remote() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let base = sandbox.path();
+    let repo = base.join("repo");
+    let store = base.join("store");
+    let origin = base.join("origin.git");
+    let mirror = base.join("mirror.git");
+    for path in [&repo, &store, &origin, &mirror] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let git = |args: &[&str]| history_fixture_git(base, &repo, args);
+    let origin_git = |args: &[&str]| history_fixture_git(base, &origin, args);
+    let mirror_git = |args: &[&str]| history_fixture_git(base, &mirror, args);
+    for bare in [&origin, &mirror] {
+        history_fixture_git(base, bare, &["init", "--bare", "-qb", "main"]);
+    }
+    git(&["init", "-qb", "main"]);
+    git(&["commit", "--allow-empty", "-qm", "base"]);
+    let initial = git(&["rev-parse", "HEAD"]);
+    let router = app_with_agent_dir(&store, &repo, Some(&store));
+    let cwd = url_encode(&repo.to_string_lossy());
+    let status = format!("/api/git?cwd={cwd}&localOnly=true");
+    let preview_url = format!("/api/git/push-preview?cwd={cwd}&remoteName=mirror");
+    let post = |action: &str, name: &str, extra: Value| {
+        let mut body = json!({"cwd": repo, "action": action, "remoteName": name});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let router = router.clone();
+        async move { call(router, "POST", "/api/git", Some(&body.to_string()), &[]).await }
+    };
+    assert_eq!(
+        get(router.clone(), &format!("{status}&remoteName="))
+            .await
+            .json()["remotes"],
+        json!([])
+    );
+    let added = post("add_remote", "origin", json!({"remoteUrl": origin})).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text());
+    git(&["push", "-u", "origin", "main"]);
+    let added = post("add_remote", "mirror", json!({"remoteUrl": origin})).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text());
+    let edited = post("set_remote_url", "mirror", json!({"remoteUrl": mirror})).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text());
+    let selected = get(router.clone(), &format!("{status}&remoteName=mirror"))
+        .await
+        .json();
+    assert_eq!(selected["remotes"], json!(["mirror", "origin"]));
+    assert_eq!(selected["remoteName"], "mirror");
+    assert_eq!(selected["remoteConfigUrl"], json!(mirror));
+    assert_eq!(selected["upstreamRemote"], "origin");
+    assert_eq!(
+        get(router.clone(), &status).await.json()["remote"],
+        json!(origin)
+    );
+    assert_eq!(
+        post("add_remote", "-x", json!({"remoteUrl": mirror}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post("add_remote", "bad", json!({"remoteUrl": "ext::disabled"}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let mismatched = post(
+        "fetch",
+        "mirror",
+        json!({"credentialRemote": origin, "credential": {"kind": "ssh", "secret": "fixture"}}),
+    )
+    .await;
+    assert_eq!(mismatched.status, StatusCode::BAD_REQUEST);
+    assert!(mismatched.text().contains("not for this destination"));
+
+    // 旧预览不能用来推送到另一个名字或修改后的地址。
+    let before = get(router.clone(), &preview_url).await.json();
+    assert_eq!(before["targetBranch"], "main");
+    assert_eq!(before["usesPanelCredential"], true);
+    assert_eq!(
+        post("push", "origin", json!({"previewToken": before["token"]}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    git(&[
+        "remote",
+        "set-url",
+        "--push",
+        "mirror",
+        origin.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        post("push", "mirror", json!({"previewToken": before["token"]}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get(router.clone(), &preview_url).await.json()["usesPanelCredential"],
+        false
+    );
+    git(&["config", "--unset", "remote.mirror.pushurl"]);
+    git(&["commit", "--allow-empty", "-qm", "mirror tip"]);
+    let tip = git(&["rev-parse", "HEAD"]);
+    let current = get(router.clone(), &preview_url).await.json();
+    let pushed = post("push", "mirror", json!({"previewToken": current["token"]})).await;
+    assert_eq!(pushed.status, StatusCode::OK, "{}", pushed.text());
+    assert_eq!(mirror_git(&["rev-parse", "refs/heads/main"]), tip);
+    assert_eq!(origin_git(&["rev-parse", "refs/heads/main"]), initial);
+    git(&["tag", "v1"]);
+    let tagged = post("push_tag", "mirror", json!({"tag": "v1"})).await;
+    assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.text());
+    assert_eq!(mirror_git(&["tag", "--list"]), "v1");
+    assert_eq!(origin_git(&["tag", "--list"]), "");
+    git(&["reset", "--hard", &initial]);
+    git(&["update-ref", "-d", "refs/remotes/mirror/main"]);
+    let fetched = post("fetch", "mirror", json!({})).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.text());
+    assert_eq!(git(&["rev-parse", "refs/remotes/mirror/main"]), tip);
+    assert_eq!(git(&["rev-parse", "HEAD"]), initial);
+    let pulled = post("pull", "mirror", json!({})).await;
+    assert_eq!(pulled.status, StatusCode::OK, "{}", pulled.text());
+    assert_eq!(git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(git(&["config", "branch.main.remote"]), "origin");
+    let removed = post("remove_remote", "mirror", json!({})).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.text());
+    assert_eq!(removed.json()["remotes"], json!(["origin"]));
+    assert_eq!(removed.json()["remoteName"], "origin");
+    assert_eq!(mirror_git(&["rev-parse", "refs/heads/main"]), tip);
+    assert_eq!(
+        post("fetch", "mirror", json!({})).await.status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
 /// 「最近提交」按分支引用更新顺序去重，只使用本地分支且最多展示五条。
 #[tokio::test]
 async fn git_recent_branches_follow_local_reflog_activity() {

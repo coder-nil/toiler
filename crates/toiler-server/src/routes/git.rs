@@ -3,7 +3,7 @@
 //! | route | 行为 |
 //! |---|---|
 //! | `GET  /api/git?cwd=` | 完整仓库状态（分支/标签/上游/增删/未跟踪…） |
-//! | `POST /api/git` | 24 个动作之一（pi 的 20 个 + 标签相关的 4 个），返回操作后的状态 |
+//! | `POST /api/git` | 白名单动作（含 Toiler 的标签和远端管理扩展），返回操作后的状态 |
 //! | `GET  /api/git/status?cwd=` | 只要「变更文件 + 增删行数」 |
 //! | `GET  /api/git/diff?cwd=&path=` | 单文件补丁 |
 //! | `GET  /api/git/refs`、`/api/git/history`、`/api/git/commit` | 只读工作树提交历史 |
@@ -43,6 +43,7 @@ pub struct CwdQuery {
 #[serde(rename_all = "camelCase")]
 pub struct PanelCwdQuery {
     cwd: Option<String>,
+    remote_name: Option<String>,
     #[serde(default)]
     local_only: bool,
 }
@@ -69,7 +70,11 @@ pub async fn status(
         Ok(path) => path,
         Err((status, message)) => return git_error(status, &message),
     };
-    match blocking_plain(move || gitsvc::panel_status(&cwd, !query.local_only)).await {
+    match blocking_plain(move || {
+        gitsvc::panel_status(&cwd, !query.local_only, query.remote_name.as_deref())
+    })
+    .await
+    {
         Ok(value) => Json(value).into_response(),
         Err(message) => git_error(500, &message),
     }
@@ -104,13 +109,20 @@ pub async fn command(
             }
         }
     }
-    if body.get("action").and_then(Value::as_str) == Some("push")
-        && body.get("previewToken").is_some()
+    let action = body.get("action").and_then(Value::as_str);
+    if (action == Some("push") && body.get("previewToken").is_some())
+        || matches!(action, Some("add_remote" | "remove_remote"))
+        || (body.get("remoteName").is_some()
+            && matches!(
+                action,
+                Some("set_remote_url" | "fetch" | "pull" | "push" | "push_tag" | "push_tags")
+            ))
     {
+        let preview = action == Some("push") && body.get("previewToken").is_some();
         return in_history_repository(
             state,
             Some(cwd.to_string_lossy().into_owned()),
-            move |root| gitsvc::action(root, &body),
+            move |root| gitsvc::action(if preview { root } else { &cwd }, &body),
         )
         .await;
     }
@@ -376,10 +388,12 @@ pub async fn history_commit(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PushPreviewQuery {
     cwd: Option<String>,
     offset: Option<usize>,
     token: Option<String>,
+    remote_name: Option<String>,
 }
 
 pub async fn push_preview(
@@ -392,6 +406,7 @@ pub async fn push_preview(
             root,
             query.offset.unwrap_or_default(),
             query.token.as_deref(),
+            query.remote_name.as_deref(),
         )
     })
     .await

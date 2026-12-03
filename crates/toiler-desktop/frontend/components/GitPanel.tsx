@@ -13,6 +13,7 @@ import { upgradeProjectVersion, VERSION_UPGRADE_LEVELS, type VersionUpgradeLevel
 import type { GitDiffSelection } from "@/lib/git-workspace";
 import { GitConflictEditor, type GitConflictEditorHandle } from "./GitConflictEditor";
 import { GitPushDialog, type GitPushPreview } from "./GitPushDialog";
+import { GitRemoteControls } from "./GitRemoteControls";
 
 type GitFileStatus = {
   filePath: string;
@@ -33,6 +34,11 @@ type GitSummary = {
   ahead: number;
   behind: number;
   remote: string | null;
+  remotes: string[];
+  remoteName: string | null;
+  upstreamRemote: string | null;
+  remoteConfigUrl: string | null;
+  remotePushMatchesFetch: boolean;
   credentialKind: "https" | "ssh" | "none";
   hasSavedCredential: boolean;
   savedCredentialUsername: string | null;
@@ -46,8 +52,8 @@ type GitSummary = {
   untrackedPaths: string[];
 };
 
-type GitAction = "stage" | "unstage" | "discard" | "discard_all" | "commit" | "fetch" | "pull" | "push" | "continue" | "abort" | "set_remote_url" | "create_tag" | "delete_tag" | "push_tag";
-type Action = GitAction | "commit_and_push" | "summarize" | `bump_${VersionUpgradeLevel}`;
+type GitAction = "stage" | "unstage" | "discard" | "discard_all" | "commit" | "fetch" | "pull" | "push" | "continue" | "abort" | "set_remote_url" | "add_remote" | "remove_remote" | "create_tag" | "delete_tag" | "push_tag";
+type Action = GitAction | "select_remote" | "commit_and_push" | "summarize" | `bump_${VersionUpgradeLevel}`;
 
 function isRemoteAction(action: GitAction) {
   return action === "fetch" || action === "pull" || action === "push" || action === "push_tag";
@@ -102,12 +108,12 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const [pullRebase, setPullRebase] = useState(false);
   const [pullPrompt, setPullPrompt] = useState<PullPrompt | null>(null);
   const [conflict, setConflict] = useState<{ cwd: string; path: string } | null>(null);
-  const [pushPrompt, setPushPrompt] = useState<{ cwd: string; committed: boolean } | null>(null);
+  const [pushPrompt, setPushPrompt] = useState<{ cwd: string; committed: boolean; remoteName: string } | null>(null);
   const [username, setUsername] = useState("");
   const [secret, setSecret] = useState("");
   const [rememberCredential, setRememberCredential] = useState(false);
-  const [editingRemote, setEditingRemote] = useState(false);
-  const [remoteDraft, setRemoteDraft] = useState("");
+  const remoteChoice = useRef("");
+  const statusRequest = useRef(0);
   const [busy, setBusy] = useState<Action | null>(null);
   const [confirmingDiscardAll, setConfirmingDiscardAll] = useState(false);
   const [confirmingDiscardFile, setConfirmingDiscardFile] = useState<string | null>(null);
@@ -132,7 +138,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   // glance whether they already saved a credential for this remote. The secret
   // itself is never sent to the browser — only the username and the remembered
   // checkbox state are restored.
-  const credentialPrefillKey = summary?.isGitRepository ? `${summary.remote ?? ""}|${summary.hasSavedCredential ? 1 : 0}` : null;
+  const credentialPrefillKey = summary?.isGitRepository ? JSON.stringify([cwd, summary.remoteName, summary.remote, summary.hasSavedCredential, summary.savedCredentialUsername]) : null;
   const prefilledKeyRef = useRef<string | null>(null);
   // Drives the typewriter reveal of the AI summary; see summarizeCommitMessage.
   const summaryRevealRef = useRef({ frame: 0, target: "", displayed: "" });
@@ -142,33 +148,38 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     reveal.frame = 0;
     reveal.target = reveal.displayed;
   }, []);
-  useEffect(() => {
-    if (!credentialPrefillKey || prefilledKeyRef.current === credentialPrefillKey) return;
+  useLayoutEffect(() => {
+    if (prefilledKeyRef.current === credentialPrefillKey) return;
     prefilledKeyRef.current = credentialPrefillKey;
+    // 同一地址也可能有不同远端别名；切换后不带入上一目标的手填凭据。
     setRememberCredential(Boolean(summary?.hasSavedCredential));
-    if (summary?.hasSavedCredential && !username) setUsername(summary.savedCredentialUsername ?? "");
-    // A project can hold several sub-project repositories whose remotes each
-    // have their own saved credential. Without the reset below, the previous
-    // repository leaves its mask in the field, the panel then submits no
-    // credential at all (the mask is display-only) while the form still looks
-    // filled in, and an SSH remote fails with "Permission denied (publickey)".
-    if (summary?.hasSavedCredential) {
-      setSecret(SAVED_CREDENTIAL_MASK);
-    } else {
-      setSecret("");
-      setUsername("");
-    }
-  }, [credentialPrefillKey, summary?.hasSavedCredential, summary?.savedCredentialUsername, username]);
+    setUsername(summary?.savedCredentialUsername ?? "");
+    setSecret(summary?.hasSavedCredential ? SAVED_CREDENTIAL_MASK : "");
+  }, [credentialPrefillKey, summary?.hasSavedCredential, summary?.savedCredentialUsername]);
 
-  const refresh = useCallback(async (refreshRemote = false) => {
+  const refresh = useCallback(async (refreshRemote = false, remoteName = remoteChoice.current) => {
     // 文件状态和冲突不依赖远程；只有手动刷新才等待上游同步。
-    const params = new URLSearchParams({ cwd });
+    const generation = ++statusRequest.current;
+    const params = new URLSearchParams({ cwd, remoteName });
     if (!refreshRemote) params.set("localOnly", "true");
     const res = await fetch(`/api/git?${params}`);
     const data = await readApiJson<GitSummary>(res, { hint: t("git.serverErrorHint") });
-    setSummary(data);
+    if (generation === statusRequest.current) setSummary(data);
     return data;
   }, [cwd, t]);
+
+  const selectRemote = async (name: string) => {
+    setBusy("select_remote");
+    setError(null);
+    try {
+      await refresh(false, name);
+      remoteChoice.current = name;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   // 一个项目里可以有多个仓库（子项目），从文件浏览器的徽标切换仓库根时先丢掉上一个
   // 仓库的文件列表与错误，否则新目标会先闪一帧旧仓库的内容。
@@ -194,22 +205,23 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     const firstAction = action === "commit_and_push" ? "commit" : action;
     const request = async (gitAction: GitAction, payload: Record<string, unknown> = {}) => {
       const credentialKind = summary?.credentialKind;
-      const canUsePanelCredential = isRemoteAction(gitAction) || (gitAction === "commit" && Boolean(summary?.remote));
+      const canUsePanelCredential = gitAction === "push_tag" ? summary?.remotePushMatchesFetch
+        : isRemoteAction(gitAction) || (gitAction === "commit" && Boolean(summary?.remote));
       const credential = canUsePanelCredential && draft?.secret && draft.secret !== SAVED_CREDENTIAL_MASK && (credentialKind === "https" || credentialKind === "ssh")
         ? { kind: credentialKind, secret: draft.secret, ...(credentialKind === "https" ? { username: draft.username } : {}) }
         : undefined;
       const credentials = credential && draft ? {
-        credential, rememberCredential: draft.rememberCredential,
-        ...(gitAction === "commit" ? { credentialRemote: summary?.remote } : {}),
+        credential, rememberCredential: draft.rememberCredential, credentialRemote: summary?.remote,
       } : {};
-      const res = await fetch("/api/git", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd, action: gitAction, ...payload, ...credentials }) });
+      const res = await fetch("/api/git", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd, action: gitAction, remoteName: summary?.remoteName ?? "", ...payload, ...credentials }) });
       return readApiJson<GitSummary>(res, { hint: t("git.serverErrorHint") });
     };
     try {
       const data = await request(firstAction, extra);
       if (firstAction === "commit") setMessage("");
+      ++statusRequest.current;
       setSummary(data);
-      if (action === "commit_and_push") setPushPrompt({ cwd, committed: true });
+      if (action === "commit_and_push" && data.remoteName) setPushPrompt({ cwd, committed: true, remoteName: data.remoteName });
       // 只在 Git 确认推送成功后清除对应版本标签的提示。
       if (action === "push_tag") {
         setVersionResult((result) => result?.cwd === cwd && extra.tag === result.tag ? null : result);
@@ -218,13 +230,8 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
         setNewTag("");
         setTagMessage("");
       }
-      if (action === "set_remote_url") {
-        setEditingRemote(false);
-        setRemoteDraft("");
-        setSecret("");
-        setUsername("");
-        setRememberCredential(false);
-        prefilledKeyRef.current = null;
+      if (action === "add_remote" || action === "remove_remote") {
+        remoteChoice.current = data.remoteName ?? "";
       }
       if (isRemoteAction(firstAction) && draft !== null) {
         setSecret(data.hasSavedCredential ? SAVED_CREDENTIAL_MASK : "");
@@ -243,10 +250,10 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     }
     onChanged();
     return null;
-  }, [cwd, onChanged, refresh, rememberCredential, secret, summary?.credentialKind, summary?.remote, t, username]);
+  }, [cwd, onChanged, refresh, rememberCredential, secret, summary?.credentialKind, summary?.remote, summary?.remoteName, summary?.remotePushMatchesFetch, t, username]);
 
   const confirmPush = async (preview: GitPushPreview) => {
-    const error = await run("push", { previewToken: preview.token }, preview.usesPanelCredential ? undefined : null);
+    const error = await run("push", { previewToken: preview.token, remoteName: preview.remote }, preview.usesPanelCredential && preview.remote === summary?.remoteName ? undefined : null);
     if (error === null) setPushPrompt(null);
     return error;
   };
@@ -256,7 +263,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   };
 
   const requestPull = () => {
-    if (busy || !summary?.isGitRepository) return;
+    if (busy || !summary?.isGitRepository || !summary.remoteName) return;
     const { credentialKind: kind, hasSavedCredential, remote } = summary;
     if (!hasSavedCredential && (kind === "https" || kind === "ssh")) {
       setPullPrompt({ cwd, remote, kind, rebase: pullRebase });
@@ -401,7 +408,8 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
 
   async function conflictResolved(response: Response) {
     const data = await readApiJson<GitSummary>(response, { hint: t("git.serverErrorHint") });
-    setSummary(data);
+    // 冲突接口不接收面板的远端选择，按当前选择重新读取完整状态。
+    void refresh().catch(() => undefined);
     const next = data.mergeConflicts?.[0];
     if (next) {
       setConflict({ cwd, path: next });
@@ -438,9 +446,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
       setConfirmingDiscardFile(null);
     } else if (confirmingDeleteTag) {
       setConfirmingDeleteTag(null);
-    } else if (editingRemote) {
-      setEditingRemote(false);
-      setRemoteDraft("");
     } else {
       onClose();
     }
@@ -475,12 +480,11 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
           {summary?.gitAvailable !== false && summary && !summary.isGitRepository && <div className="git-hint">{t("git.notRepository")}</div>}
           {summary?.gitAvailable !== false && summary?.isGitRepository && <>
             <div className="git-section">
-              <SectionTitle title={t("git.remote")} />
-              {summary.remote && !editingRemote && <div className="git-actions-row" style={{ marginBottom: 9, flexWrap: "nowrap" }}>
-                <div className="git-remote-url" title={summary.remote} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-dim)", fontFamily: "var(--font-mono, monospace)", fontSize: 12 }}>{summary.remote}</div>
-                <div style={{ flexShrink: 0 }}><ActionButton label={t("git.editRemote")} action="set_remote_url" busy={busy} onClick={() => { setRemoteDraft(summary.remote ?? ""); setEditingRemote(true); }} /></div>
-              </div>}
-              {summary.remote && editingRemote && <form onSubmit={(event) => { event.preventDefault(); if (remoteDraft.trim()) void run("set_remote_url", { remoteUrl: remoteDraft }); }} className="git-actions-row" style={{ marginBottom: 10 }}><input className="git-input" value={remoteDraft} onChange={(event) => setRemoteDraft(event.target.value)} placeholder={t("git.remoteUrl")} title={t("git.remoteUrl")} autoFocus disabled={disabled} style={{ minWidth: 0, flex: 1 }} /><ActionButton label={t("git.cancelEditRemote")} action="set_remote_url" busy={busy} onClick={() => { setEditingRemote(false); setRemoteDraft(""); }} /><ActionButton label={t("git.saveRemote")} action="set_remote_url" busy={busy} disabled={!remoteDraft.trim()} onClick={() => void run("set_remote_url", { remoteUrl: remoteDraft })} /></form>}
+              <GitRemoteControls key={JSON.stringify([cwd, summary.remoteName, summary.remoteConfigUrl])}
+                names={summary.remotes} name={summary.remoteName} url={summary.remote} configUrl={summary.remoteConfigUrl}
+                disabled={disabled} onSelect={(name) => void selectRemote(name)}
+                onSave={(name, url, adding) => run(adding ? "add_remote" : "set_remote_url", { remoteName: name, remoteUrl: url })}
+                onRemove={(name) => run("remove_remote", { remoteName: name })} />
               {(needsHttpsCredential || needsSshCredential) && <div className="git-field">
                 <div className="git-field-label">{t(needsHttpsCredential ? "git.httpsCredentials" : "git.sshCredentials")}{summary.hasSavedCredential ? ` · ${t("git.savedCredential")}` : ""}</div>
                 {needsHttpsCredential && <input className="git-input" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t("git.username")} autoComplete="username" disabled={disabled} />}
@@ -491,12 +495,18 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
                 {!summary.canRememberCredential && <div className="git-hint">{t("git.rememberCredentialUnavailable")}</div>}
               </div>}
               {summary.credentialKind === "none" && summary.remote?.startsWith("git://") && <div className="git-hint" style={{ marginBottom: 10 }}>{t("git.nativeProtocolAnonymous")}</div>}
-              <div className="git-actions-row"><ActionButton label={t("git.fetch")} action="fetch" busy={busy} onClick={() => void run("fetch")} /><ActionButton label={t(pullRebase ? "git.pullRebase" : "git.pullMerge")} action="pull" busy={busy} onClick={requestPull} /><ActionButton label={t("git.push")} action="push" busy={busy} onClick={() => setPushPrompt({ cwd, committed: false })} /><label className="git-check"><input type="checkbox" checked={pullRebase} onChange={(event) => setPullRebase(event.target.checked)} disabled={disabled} /> {t("git.rebaseWhenPulling")}</label></div>
+              <div className="git-actions-row">
+                <ActionButton label={t("git.fetch")} action="fetch" busy={busy} disabled={!summary.remote} onClick={() => void run("fetch")} />
+                <ActionButton label={t(pullRebase ? "git.pullRebase" : "git.pullMerge")} action="pull" busy={busy} disabled={!summary.remote || !summary.branch} onClick={requestPull} />
+                <ActionButton label={t("git.push")} action="push" busy={busy} disabled={!summary.remoteName || !summary.branch} onClick={() => { if (summary.remoteName) setPushPrompt({ cwd, committed: false, remoteName: summary.remoteName }); }} />
+                <label className="git-check"><input type="checkbox" checked={pullRebase} onChange={(event) => setPullRebase(event.target.checked)} disabled={disabled} /> {t("git.rebaseWhenPulling")}</label>
+              </div>
+              {summary.branch && summary.remoteName && summary.remoteName !== summary.upstreamRemote && <div className="git-hint">{t("git.pullSelectedBranch", { branch: summary.branch })}</div>}
             </div>
             {summary.upstream && summary.behind > 0 && !summary.operation && (
               <div className="git-note">
                 <span className="git-note-text">{t("git.availableUpdate", { count: summary.behind })}</span>
-                <ActionButton label={t("git.updateNow")} action="pull" busy={busy} onClick={requestPull} />
+                {summary.upstreamRemote === summary.remoteName && <ActionButton label={t("git.updateNow")} action="pull" busy={busy} onClick={requestPull} />}
               </div>
             )}
             {summary.operation && <div className="git-note" data-tone="warn">
@@ -526,10 +536,10 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
               <div className="git-commit-actions">
                 <ActionButton label={t("git.summarizeCommit")} action="summarize" busy={busy} disabled={staged.length === 0 || conflictCount > 0} title={t("git.summarizeCommitTitle")} onClick={() => void summarizeCommitMessage()} />
                 <ActionButton label={t("git.commit")} action="commit" busy={busy} disabled={!canCommit} onClick={() => void run("commit", { message })} />
-                <ActionButton label={t("git.commitAndPush")} action="commit_and_push" busy={busy} disabled={!canCommit} onClick={() => void run("commit_and_push", { message })} />
+                <ActionButton label={t("git.commitAndPush")} action="commit_and_push" busy={busy} disabled={!canCommit || !summary.remoteName} onClick={() => void run("commit_and_push", { message })} />
               </div>
             </div>
-            {/* 标签推送需要 origin，未配置远程时禁用各标签的推送按钮。 */}
+            {/* 面板标签推送也使用所选远端；历史列表的标签操作保持原有行为。 */}
             <div className="git-section">
               <SectionTitle title={t("git.tags")} action={summary.tags.length > 0 ? t("git.tagCount", { count: summary.tags.length }) : undefined} />
               <div className="git-field">
@@ -560,7 +570,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
           conflictTarget,
         )}
         {pushPrompt?.cwd === cwd && <GitPushDialog
-          cwd={cwd} committed={pushPrompt.committed} onCancel={() => setPushPrompt(null)} onPush={confirmPush}
+          cwd={cwd} remoteName={pushPrompt.remoteName} committed={pushPrompt.committed} onCancel={() => setPushPrompt(null)} onPush={confirmPush}
         />}
         {pullPrompt?.cwd === cwd && summary?.isGitRepository && pullPrompt.remote === summary.remote && pullPrompt.kind === summary.credentialKind && <PullCredentialDialog
           kind={pullPrompt.kind}

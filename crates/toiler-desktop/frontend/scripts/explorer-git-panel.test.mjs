@@ -14,6 +14,8 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const sidebar = await read("components/SessionSidebar.tsx");
 const shell = await read("components/AppShell.tsx");
 const panel = await read("components/GitPanel.tsx");
+const remoteControls = await read("components/GitRemoteControls.tsx");
+const pushDialog = await read("components/GitPushDialog.tsx");
 const workspace = await read("components/GitWorkspace.tsx");
 const history = await read("components/GitHistoryPanel.tsx");
 const conflictEditor = await read("components/GitConflictEditor.tsx");
@@ -93,7 +95,9 @@ test("右侧上下分隔条在短窗口中仍为两个区域保留空间", () =>
 
 test("Git 面板在远程区显示地址，分支同步数字仍由工作树选择框展示", () => {
   assert.doesNotMatch(panel, /git-panel-path|className="git-summary"/);
-  assert.match(panel, /\{summary\.remote && !editingRemote && <div className="git-actions-row"[^\n]*flexWrap: "nowrap"[^\n]*>\s*<div className="git-remote-url" title=\{summary\.remote\}[^\n]*textOverflow: "ellipsis"[^\n]*>\{summary\.remote\}<\/div>\s*<div style=\{\{ flexShrink: 0 \}\}><ActionButton label=\{t\("git\.editRemote"\)\}/);
+  assert.match(panel, /<GitRemoteControls[\s\S]*?names=\{summary\.remotes\} name=\{summary\.remoteName\} url=\{summary\.remote\}/);
+  assert.match(remoteControls, /<select[\s\S]*?names\.map\(/);
+  assert.match(remoteControls, /<code title=\{url \?\? undefined\}>/);
   assert.match(sidebar, /worktreeState\.forCwd === selectedCwd \? worktreeState\.branchSync : null/);
   const selector = sidebar.match(/<button\b[^>]*\baria-expanded=\{wtDropdownOpen\}[\s\S]*?<\/button>/)?.[0];
   assert.ok(selector);
@@ -103,23 +107,26 @@ test("Git 面板在远程区显示地址，分支同步数字仍由工作树选�
 });
 
 test("Git 操作区自动重读只读本地状态，工具栏刷新仍同步远程", () => {
-  assert.match(panel, /const refresh = useCallback\(async \(refreshRemote = false\) => \{[\s\S]*?if \(!refreshRemote\) params\.set\("localOnly", "true"\)/);
+  assert.match(panel, /const refresh = useCallback\(async \(refreshRemote = false, remoteName = remoteChoice\.current\) => \{[\s\S]*?if \(!refreshRemote\) params\.set\("localOnly", "true"\)/);
   assert.match(panel, /void refresh\(\)\.catch[^\n]+\[refresh, historyMutation\]/);
   assert.match(panel, /const refreshFromToolbar = async \(\) => \{\s*try \{\s*await refresh\(true\);/);
 });
 
 test("远程在 Git 操作区顶部，提交与提交并推送相邻，不再显示独立合并区", () => {
   const headings = [...panel.matchAll(/<SectionTitle title=\{t\("(git\.\w+)"/g)].map((match) => match[1]);
-  assert.deepEqual(headings, ["git.remote", "git.changesSummary", "git.stagedSummary", "git.commit", "git.tags"]);
+  assert.deepEqual(headings, ["git.changesSummary", "git.stagedSummary", "git.commit", "git.tags"]);
+  assert.ok(panel.indexOf("<GitRemoteControls") < panel.indexOf('<SectionTitle title={t("git.changesSummary"'));
   assert.doesNotMatch(panel, /MergeBranchPicker|git\.mergeBranch/);
   assert.match(panel, /label=\{t\("git\.commit"\)\} action="commit"[^\n]*run\("commit", \{ message \}\)[^\n]*\n\s*<ActionButton label=\{t\("git\.commitAndPush"\)\} action="commit_and_push"[^\n]*run\("commit_and_push", \{ message \}\)/);
 });
 
 test("提交并推送先完成本地提交，普通推送和组合操作都只在确认后发起推送", () => {
-  assert.match(panel, /const firstAction = action === "commit_and_push" \? "commit" : action;[\s\S]*?await request\(firstAction, extra\);[\s\S]*?setPushPrompt\(\{ cwd, committed: true \}\)/);
-  assert.match(panel, /action="push" busy=\{busy\} onClick=\{\(\) => setPushPrompt\(\{ cwd, committed: false \}\)\}/);
+  assert.match(panel, /const firstAction = action === "commit_and_push" \? "commit" : action;[\s\S]*?await request\(firstAction, extra\);[\s\S]*?setPushPrompt\(\{ cwd, committed: true, remoteName: data\.remoteName \}\)/);
+  assert.match(panel, /action="push"[^\n]*setPushPrompt\(\{ cwd, committed: false, remoteName: summary\.remoteName \}\)/);
   assert.equal([...panel.matchAll(/run\("push"/g)].length, 1);
-  assert.match(panel, /run\("push", \{ previewToken: preview\.token \}, preview\.usesPanelCredential \? undefined : null\)/);
+  assert.match(panel, /run\("push", \{ previewToken: preview\.token, remoteName: preview\.remote \}/);
+  assert.match(pushDialog, /"push-preview", cwd, \{ remoteName \}/);
+  assert.match(pushDialog, /"push-preview", cwd, \{ remoteName, token, offset:/);
   assert.match(panel, /onCancel=\{\(\) => setPushPrompt\(null\)\} onPush=\{confirmPush\}/);
 });
 
@@ -135,7 +142,7 @@ test("推送预览的分支只读，提交选择驱动右侧文件和详情", as
 });
 
 test("Git 操作区的拉取入口统一在没有已存 HTTPS 或 SSH 凭据时弹出确认框", () => {
-  assert.equal([...panel.matchAll(/action="pull" busy=\{busy\} onClick=\{requestPull\}/g)].length, 2);
+  assert.equal([...panel.matchAll(/action="pull" busy=\{busy\}[^\n]*onClick=\{requestPull\}/g)].length, 2);
   assert.match(panel, /if \(!hasSavedCredential && \(kind === "https" \|\| kind === "ssh"\)\) \{\s*setPullPrompt\(\{ cwd, remote, kind, rebase: pullRebase \}\);\s*return;\s*\}\s*pull\(pullRebase\);/);
 });
 
@@ -144,17 +151,17 @@ test("取消凭据确认不拉取，确认保留原拉取模式，留空不会�
   assert.match(panel, /onCancel=\{\(\) => setPullPrompt\(null\)\}/);
   assert.match(panel, /onConfirm=\{\(draft\) => \{ setPullPrompt\(null\); pull\(pullPrompt\.rebase, draft\); \}\}/);
   assert.match(panel, /run\("pull", \{ rebase \}, draft\)/);
-  assert.match(panel, /const canUsePanelCredential = isRemoteAction\(gitAction\) \|\|/);
+  assert.match(panel, /const canUsePanelCredential = gitAction === "push_tag" \? summary\?\.remotePushMatchesFetch\s*: isRemoteAction\(gitAction\)/);
   assert.match(panel, /canUsePanelCredential && draft\?\.secret && draft\.secret !== SAVED_CREDENTIAL_MASK/);
   assert.match(panel, /const credentials = credential && draft \? \{\s*credential, rememberCredential: draft\.rememberCredential,/);
-  assert.match(panel, /action: gitAction, \.\.\.payload, \.\.\.credentials/);
+  assert.match(panel, /action: gitAction, remoteName: summary\?\.remoteName \?\? "", \.\.\.payload, \.\.\.credentials/);
   assert.match(panel, /onCancel=\{\(event\) => \{ event\.preventDefault\(\); onCancel\(\); \}\}/);
 });
 
 test("两种提交共用上游检查，确认提交成功后才清空说明或打开推送预览", () => {
   assert.match(panel, /const firstAction = action === "commit_and_push" \? "commit" : action/);
-  assert.match(panel, /gitAction === "commit" \? \{ credentialRemote: summary\?\.remote \}/);
-  assert.match(panel, /const data = await request\(firstAction, extra\);\s*if \(firstAction === "commit"\) setMessage\(""\);\s*setSummary\(data\);\s*if \(action === "commit_and_push"\) setPushPrompt/);
+  assert.match(panel, /credentialRemote: summary\?\.remote/);
+  assert.match(panel, /const data = await request\(firstAction, extra\);\s*if \(firstAction === "commit"\) setMessage\(""\);[\s\S]*?setSummary\(data\);\s*if \(action === "commit_and_push" && data\.remoteName\) setPushPrompt/);
   assert.match(panel, /const canCommit = [^\n]+conflictCount === 0 && !summary\?\.operation/);
 });
 

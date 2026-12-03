@@ -23,8 +23,9 @@ function load<T>(endpoint: string, cwd: string, params: Record<string, string>, 
   return fetch(`/api/git/${endpoint}?${new URLSearchParams({ cwd, ...params })}`, { signal, cache: "no-store" }).then((response) => readApiJson<T>(response));
 }
 
-export function GitPushDialog({ cwd, committed, onCancel, onPush }: {
+export function GitPushDialog({ cwd, remoteName, committed, onCancel, onPush }: {
   cwd: string;
+  remoteName: string;
   committed: boolean;
   onCancel: () => void;
   onPush: (preview: GitPushPreview) => Promise<string | null>;
@@ -54,13 +55,13 @@ export function GitPushDialog({ cwd, committed, onCancel, onPush }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    void load<GitPushPreview>("push-preview", cwd, {}, controller.signal).then((data) => {
+    void load<GitPushPreview>("push-preview", cwd, { remoteName }, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setPreview(data);
       setHash(data.commits[0]?.hash);
     }, (reason: unknown) => { if (!controller.signal.aborted) setError(String(reason instanceof Error ? reason.message : reason)); });
     return () => { controller.abort(); pageRequest.current?.abort(); pageRequest.current = null; };
-  }, [cwd, reload]);
+  }, [cwd, remoteName, reload]);
 
   useEffect(() => {
     if (!hash) return;
@@ -88,7 +89,7 @@ export function GitPushDialog({ cwd, committed, onCancel, onPush }: {
     pageRequest.current = controller;
     setPaging(true);
     try {
-      const page = await load<GitPushPreview>("push-preview", cwd, { token, offset: String(nextOffset) }, controller.signal);
+      const page = await load<GitPushPreview>("push-preview", cwd, { remoteName, token, offset: String(nextOffset) }, controller.signal);
       if (!controller.signal.aborted) setPreview((current) => current?.token === token ? { ...current, commits: [...current.commits, ...page.commits], nextOffset: page.nextOffset } : current);
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));

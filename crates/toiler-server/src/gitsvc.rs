@@ -35,6 +35,7 @@ use crate::git_credentials::{CredentialStore, GitCredential};
 
 pub(crate) mod conflicts;
 pub(crate) mod history;
+mod remotes;
 
 /// 单文件参与 diff / 行数统计的上限（pi 的 `1060._4`，256 KiB）。
 pub const MAX_DIFF_FILE_BYTES: u64 = 262_144;
@@ -652,19 +653,6 @@ pub fn credential_kind(url: Option<&str>) -> &'static str {
     "none"
 }
 
-/// 是否允许状态刷新触发远程 fetch。
-///
-/// 远程状态请求可能在界面启动时自动发生，不能因为 SSH 私钥未解锁就把
-/// passphrase 提示打到启动它的控制台。需要认证的远程只有在应用加密存储中
-/// 已有凭据时才刷新；不需要凭据的本地 / `file://` / `git://` 远程仍可刷新。
-fn remote_refresh_allowed(store: &CredentialStore, remote: Option<&str>) -> bool {
-    let Some(remote) = remote.filter(|url| !url.is_empty()) else {
-        return false;
-    };
-    let kind = credential_kind(Some(remote));
-    kind == "none" || store.saved_username(remote, kind).is_some()
-}
-
 /// 当前是否处在 merge / rebase / cherry-pick 之类的中间状态（`76402.s`）。
 fn operation_in_progress(root: &Path) -> Option<&'static str> {
     let git_dir = run_git(root, &["rev-parse", "--absolute-git-dir"], STATUS_TIMEOUT).ok()?;
@@ -693,14 +681,19 @@ pub fn full_status(cwd: &Path) -> Value {
 
 /// [`full_status`] 的可注入版本：测试用临时目录里的凭据文件，不碰用户真实配置。
 pub fn full_status_with_store(cwd: &Path, store: &CredentialStore) -> Value {
-    panel_status_with_store(cwd, store, false)
+    panel_status_with_store(cwd, store, false, None)
 }
 
-pub(crate) fn panel_status(cwd: &Path, refresh_remote: bool) -> Value {
-    panel_status_with_store(cwd, &CredentialStore::default(), refresh_remote)
+pub(crate) fn panel_status(cwd: &Path, refresh_remote: bool, selected: Option<&str>) -> Value {
+    panel_status_with_store(cwd, &CredentialStore::default(), refresh_remote, selected)
 }
 
-fn panel_status_with_store(cwd: &Path, store: &CredentialStore, refresh_remote: bool) -> Value {
+fn panel_status_with_store(
+    cwd: &Path,
+    store: &CredentialStore,
+    refresh_remote: bool,
+    selected: Option<&str>,
+) -> Value {
     // 没装 git 时不能报「此目录不是 Git 仓库」：那是两回事，前者需要装
     // 工具，后者需要 `git init`。前端靠这个字段决定显示哪种提示。
     if !git_available() {
@@ -746,13 +739,24 @@ fn panel_status_with_store(cwd: &Path, store: &CredentialStore, refresh_remote: 
         });
     };
 
-    let remote = origin_url(&root);
-    if refresh_remote && remote_refresh_allowed(store, remote.as_deref()) {
-        refresh_remote_refs_at_root(&root);
+    let branch = remotes::current_branch(&root);
+    let upstream_remote = branch
+        .as_deref()
+        .and_then(|branch| remotes::branch_config(&root, branch, "remote"));
+    let names = remotes::names(&root).unwrap_or_default();
+    let known = |name: &str| names.iter().find(|candidate| candidate.as_str() == name);
+    // 缺省请求保留 pi 的 origin 字段；新版面板用空字符串请求自动选择。
+    let remote_name = match selected {
+        None => known("origin"),
+        Some(name) => known(name)
+            .or_else(|| upstream_remote.as_deref().and_then(known))
+            .or_else(|| known("origin"))
+            .or_else(|| names.first()),
+    };
+    let remote = remote_name.and_then(|name| remotes::fetch_url(&root, name).ok());
+    if refresh_remote {
+        refresh_remote_refs_at_root(&root, store);
     }
-    let branch = run_git(&root, &["branch", "--show-current"], STATUS_TIMEOUT)
-        .ok()
-        .filter(|s| !s.is_empty());
     let (upstream, ahead, behind) = upstream_status(&root);
     let refs = ref_names(&root, &["refs/heads", "refs/tags"]);
     // 变更范围仍以传入的 cwd 为准，子目录不会被扩大到整个仓库。
@@ -784,6 +788,11 @@ fn panel_status_with_store(cwd: &Path, store: &CredentialStore, refresh_remote: 
         "ahead": ahead,
         "behind": behind,
         "remote": remote,
+        "remotes": names,
+        "remoteName": remote_name,
+        "upstreamRemote": upstream_remote,
+        "remoteConfigUrl": remote_name.and_then(|name| remotes::configured_url(&root, name)),
+        "remotePushMatchesFetch": remote_name.and_then(|name| remotes::push_url(&root, name).ok()).as_ref() == remote.as_ref() && remote.is_some(),
         "credentialKind": kind,
         // 已存凭据的面板状态：`hasSavedCredential` 决定前端那句「留空时将使用已加密
         // 保存的凭据」，也决定远程动作后口令框该不该被清空。这里必须问真存储，
@@ -807,23 +816,14 @@ fn panel_status_with_store(cwd: &Path, store: &CredentialStore, refresh_remote: 
     })
 }
 
-fn origin_url(root: &Path) -> Option<String> {
-    run_git(root, &["remote", "get-url", "origin"], STATUS_TIMEOUT)
-        .ok()
-        .filter(|url| !url.is_empty())
-}
-
-/// 状态刷新时同步远程跟踪引用。失败时保留旧引用，仍返回可用的本地状态。
+/// 状态刷新时同步上游引用；失败时保留旧引用。
 pub fn refresh_remote_refs(cwd: &Path) {
-    let Some(root) = repository_root(cwd) else {
-        return;
-    };
-    if remote_refresh_allowed(&CredentialStore::default(), origin_url(&root).as_deref()) {
-        refresh_remote_refs_at_root(&root);
+    if let Some(root) = repository_root(cwd) {
+        refresh_remote_refs_at_root(&root, &CredentialStore::default());
     }
 }
 
-fn refresh_remote_refs_at_root(root: &Path) {
+fn refresh_remote_refs_at_root(root: &Path, store: &CredentialStore) {
     let remote = run_git(
         root,
         &[
@@ -843,6 +843,30 @@ fn refresh_remote_refs_at_root(root: &Path) {
     };
     let lock = repo_lock(root);
     let Ok(_guard) = lock.try_lock() else { return };
+    let Ok(url) = remotes::fetch_url(root, remote) else {
+        return;
+    };
+    if remotes::validate_url(&url).is_err() {
+        return;
+    }
+    // 没在 Toiler 里保存凭据也可以刷新：公开仓库、SSH agent 和 Git 凭据助手
+    // 都可能无需交互。没有凭据文件时不要访问系统钥匙串。
+    let kind = credential_kind(Some(&url));
+    let askpass = (kind != "none" && store.path().is_file())
+        .then(|| store.load(&url, kind))
+        .flatten()
+        .and_then(|saved| Askpass::new(&saved.secret, saved.username.as_deref()).ok());
+    let mut env = askpass.as_ref().map_or_else(
+        || {
+            vec![
+                ("GIT_ASKPASS", String::new()),
+                ("SSH_ASKPASS", String::new()),
+                ("SSH_ASKPASS_REQUIRE", "never".into()),
+            ]
+        },
+        Askpass::env,
+    );
+    env.push(("GCM_INTERACTIVE", "never".into()));
     let _ = run_git_with_env(
         root,
         &[
@@ -850,17 +874,12 @@ fn refresh_remote_refs_at_root(root: &Path) {
             "--no-prune",
             "--no-tags",
             "--no-recurse-submodules",
+            "--no-write-fetch-head",
             "--",
             remote,
         ],
         STATUS_TIMEOUT,
-        &[
-            ("GCM_INTERACTIVE", "never".into()),
-            ("GIT_ASKPASS", String::new()),
-            // 自动刷新不能继承外部 askpass；不支持 REQUIRE 的旧版 SSH 也不能弹窗。
-            ("SSH_ASKPASS", String::new()),
-            ("SSH_ASKPASS_REQUIRE", "never".into()),
-        ],
+        &env,
     );
 }
 
@@ -1195,9 +1214,8 @@ pub fn checkout_branch(cwd: &Path, branch: &str) -> Result<String, GitError> {
     Ok(trimmed.to_string())
 }
 
-/// `git.js` 的 20 个白名单动作，加上 toiler 追加的标签管理（`create_tag` /
-/// `delete_tag` / `push_tag` / `push_tags`，见 `docs/contracts/README.md` 差异 22）。
-pub const ACTIONS: [&str; 24] = [
+/// pi 的 20 个白名单动作，加上 Toiler 的标签和远端管理。
+pub const ACTIONS: [&str; 26] = [
     "stage",
     "unstage",
     "discard",
@@ -1215,6 +1233,8 @@ pub const ACTIONS: [&str; 24] = [
     "checkout_remote_branch",
     "delete_remote_branch",
     "set_remote_url",
+    "add_remote",
+    "remove_remote",
     "pull_branch",
     "push_branch",
     "merge_branch",
@@ -1746,6 +1766,7 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
     let root = repository_root(cwd).ok_or_else(|| err("Not a Git repository"))?;
     let lock = repo_lock(&root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let selected = remotes::requested_name(body)?;
 
     match action {
         "stage" | "unstage" | "discard" => {
@@ -1806,6 +1827,9 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
         "push" if body.get("previewToken").is_some() => {
             history::push::confirm(&root, body, require_str(body, "previewToken")?)?;
         }
+        "fetch" | "pull" | "push" | "push_tag" | "push_tags" if selected.is_some() => {
+            remotes::network(&root, action, selected.unwrap_or_default(), body)?;
+        }
         "fetch" | "pull" | "push" => {
             let args: Vec<&str> = match action {
                 "fetch" => vec!["fetch", "--prune"],
@@ -1820,6 +1844,12 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
                 _ => vec!["push"],
             };
             run_remote_action(&root, &args, body)?;
+        }
+        "add_remote" | "remove_remote" => {
+            remotes::edit(&root, action, require_str(body, "remoteName")?, body)?;
+        }
+        "set_remote_url" if selected.is_some() => {
+            remotes::edit(&root, action, selected.unwrap_or_default(), body)?;
         }
         "set_remote_url" => {
             let url = require_str(body, "remoteUrl")?;
@@ -2014,7 +2044,7 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
         _ => return Err(err("Unsupported Git action")),
     }
 
-    let mut status = full_status(cwd);
+    let mut status = panel_status(cwd, false, selected);
     let untracked = if status
         .get("isGitRepository")
         .and_then(Value::as_bool)
@@ -2356,23 +2386,69 @@ mod tests {
         (store, dir)
     }
 
+    /// 模拟 SSH 传输，不连真实主机、不碰系统凭据。上游变化必须在 pull 之前可见。
+    #[cfg(unix)]
     #[test]
-    fn remote_refresh_requires_saved_credential_for_authenticated_remote() {
-        let (store, dir) = temp_credential_store("refresh-credential");
-        let ssh = "git@example.invalid:acme/repo.git";
-        let https = "https://example.invalid/acme/repo.git";
+    fn remote_refresh_fetches_upstream_with_or_without_saved_credentials() {
+        let (dir, writer, local) = commit_sync_repos();
+        let store = CredentialStore::with_key(dir.path().join("credentials.json"), vec![7u8; 32]);
+        let url = "git@example.invalid:fixture.git";
+        let ssh = r#"#!/bin/sh
+set -eu
+[ "$GIT_TERMINAL_PROMPT" = 0 ] && [ "$GCM_INTERACTIVE" = never ] || exit 1
+if [ -e ../requires-passphrase ]; then
+    [ "$SSH_ASKPASS_REQUIRE" = force ] || exit 1
+    [ "$("$SSH_ASKPASS" 'Enter passphrase for key:')" = fixture-passphrase ] || exit 1
+else
+    [ "$SSH_ASKPASS_REQUIRE" = never ] && [ -z "$GIT_ASKPASS" ] && [ -z "$SSH_ASKPASS" ] || exit 1
+fi
+exec git upload-pack ../remote.git
+"#;
+        std::fs::write(dir.path().join("ssh-fixture"), ssh).unwrap();
+        git(&local, &["remote", "set-url", "team", url]);
+        git(&local, &["config", "core.sshCommand", "sh ../ssh-fixture"]);
+        git(&local, &["config", "ssh.variant", "simple"]);
+        let head = run_git(&local, &["rev-parse", "HEAD"], STATUS_TIMEOUT).unwrap();
+        let fetch_head = local.join(".git/FETCH_HEAD");
+        std::fs::write(&fetch_head, "原有 FETCH_HEAD\n").unwrap();
 
-        assert!(!remote_refresh_allowed(&store, Some(ssh)));
-        assert!(!remote_refresh_allowed(&store, Some(https)));
-        assert!(!remote_refresh_allowed(&store, None));
-        assert!(remote_refresh_allowed(&store, Some("file:///tmp/repo.git")));
+        push_commit_sync_update(dir.path(), &writer);
+        assert_eq!(upstream_status(&local).2, 0);
+        refresh_remote_refs_at_root(&local, &store);
+        assert_eq!(upstream_status(&local), (Some("team/main".into()), 0, 1));
 
+        std::fs::write(dir.path().join("requires-passphrase"), "").unwrap();
+        git(
+            &writer,
+            &["commit", "--allow-empty", "-qm", "另一次上游更新"],
+        );
+        git(
+            &writer,
+            &[
+                "push",
+                dir.path().join("remote.git").to_str().unwrap(),
+                "main",
+            ],
+        );
+        refresh_remote_refs_at_root(&local, &store);
+        assert_eq!(upstream_status(&local).2, 1, "认证失败时保留上次计数");
         store
-            .save(ssh, &GitCredential::new("ssh", None, "passphrase"))
+            .save(url, &GitCredential::new("ssh", None, "fixture-passphrase"))
             .unwrap();
-        assert!(remote_refresh_allowed(&store, Some(ssh)));
-
-        let _ = std::fs::remove_dir_all(&dir);
+        refresh_remote_refs_at_root(&local, &store);
+        assert_eq!(upstream_status(&local), (Some("team/main".into()), 0, 2));
+        assert_eq!(
+            run_git(&local, &["rev-parse", "HEAD"], STATUS_TIMEOUT).unwrap(),
+            head
+        );
+        assert_eq!(
+            std::fs::read_to_string(local.join("shared.txt")).unwrap(),
+            "base\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fetch_head).unwrap(),
+            "原有 FETCH_HEAD\n"
+        );
     }
 
     /// 回归：【勾了「在此设备上加密记住凭据」，口令还是会被清空】的直接用例。
