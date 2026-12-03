@@ -1,4 +1,4 @@
-//! 版本号升级：把散落在 8 个文件里的版本号同步到下一个版本，并（桌面壳内）提交 + 打标签。
+//! 版本号升级：识别项目的版本来源，生成预览，确认后提交并打标签。
 //!
 //! 移植自 `tools/bump-version.py` 的 `desktop_release`。**为什么要有 Rust 版**：
 //! 客户端机器不保证装了 Python 3.9+，而「版本号升级」是桌面 Git 面板的三个按钮
@@ -9,7 +9,9 @@
 //! `--since`）。两份实现的一致性由 `version_bump::tests` 里的规则用例守着：
 //! 语义（语义化版本递增、预发布转正、提交分类）必须完全一致。
 //!
-//! 版本号散落位置（与 py 脚本同一份清单，改这里也要改那边）：
+//! Toiler 自身沿用发布脚本的同步规则；其他项目由 `sources` 识别根目录的声明。
+//!
+//! Toiler 自身的版本号位置（与 py 脚本同一份清单）：
 //!
 //! | 文件 | 位置 |
 //! |---|---|
@@ -30,6 +32,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+mod sources;
 
 /// 版本号清单（与 `tools/bump-version.py` 的常量一致）。
 const TAURI_CONF: &str = "crates/toiler-desktop/tauri.conf.json";
@@ -172,8 +176,13 @@ impl Semver {
 ///
 /// **预发布转正是关键规则**：`1.2.3-beta.1` 的 patch 递增不是 `1.2.4`，而是
 /// `1.2.3`（把预发布转成正式版）。py 脚本同样如此。
-pub fn next_version(current: &Semver, level: Level) -> (Semver, String) {
-    match level {
+pub fn next_version(current: &Semver, level: Level) -> Result<(Semver, String)> {
+    let increment = |value: u64| {
+        value
+            .checked_add(1)
+            .ok_or_else(|| BumpError("版本号递增后超出范围".into()))
+    };
+    Ok(match level {
         Level::Patch => {
             if !current.pre.is_empty() {
                 let next = Semver {
@@ -188,7 +197,7 @@ pub fn next_version(current: &Semver, level: Level) -> (Semver, String) {
                 )
             } else {
                 let next = Semver {
-                    patch: current.patch + 1,
+                    patch: increment(current.patch)?,
                     ..current.clone()
                 };
                 (
@@ -200,7 +209,7 @@ pub fn next_version(current: &Semver, level: Level) -> (Semver, String) {
         Level::Minor => {
             let next = Semver {
                 major: current.major,
-                minor: current.minor + 1,
+                minor: increment(current.minor)?,
                 patch: 0,
                 pre: String::new(),
             };
@@ -211,7 +220,7 @@ pub fn next_version(current: &Semver, level: Level) -> (Semver, String) {
         }
         Level::Major => {
             let next = Semver {
-                major: current.major + 1,
+                major: increment(current.major)?,
                 minor: 0,
                 patch: 0,
                 pre: String::new(),
@@ -221,7 +230,7 @@ pub fn next_version(current: &Semver, level: Level) -> (Semver, String) {
                 format!("major 递增：{} → {}", current.render(), next.render()),
             )
         }
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +258,13 @@ pub struct Section {
 /// 与 py 的 `changelog_sections` 同一套规则：`feat` → Added，`fix` → Fixed，
 /// 其余（含无前缀、合并提交）→ Changed。未分类的兜底是 Changed，不能丢。
 pub fn changelog_sections(commits: &[ReleaseCommit], new: &str) -> Vec<Section> {
+    release_sections(
+        commits,
+        format!("应用、npm、Tauri 和 Cargo 版本号统一为 `{new}`。"),
+    )
+}
+
+fn release_sections(commits: &[ReleaseCommit], note: String) -> Vec<Section> {
     let mut added = Vec::new();
     let mut changed = Vec::new();
     let mut fixed = Vec::new();
@@ -267,7 +283,7 @@ pub fn changelog_sections(commits: &[ReleaseCommit], new: &str) -> Vec<Section> 
         title.push(item);
     }
 
-    changed.push(format!("应用、npm、Tauri 和 Cargo 版本号统一为 `{new}`。"));
+    changed.push(note);
 
     let mut sections = Vec::new();
     for (name, items) in [("Added", added), ("Changed", changed), ("Fixed", fixed)] {
@@ -551,52 +567,26 @@ fn dump_json(value: &Value) -> String {
 ///
 /// `commits` 是发布提交范围（由调用方用 git 读出）；变更记录按它分类。
 pub fn plan(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Result<Plan> {
-    // 先确认这是本项目仓库根（四个 Cargo.toml 与 tauri.conf.json 都在）。
-    if !root.join("Cargo.toml").is_file() {
-        return fail(format!(
-            "{} 不像仓库根目录（缺 Cargo.toml）",
-            root.display()
-        ));
-    }
-
-    // 防项目里的符号链接把版本写入引到仓库外。
-    let canonical_root = root
+    let root = root
         .canonicalize()
         .map_err(|e| BumpError(format!("无法解析仓库根目录：{e}")))?;
-    let mut paths: Vec<&str> = Vec::new();
-    paths.extend(CARGO_TOMLS);
-    paths.push(TAURI_CONF);
-    paths.push(PACKAGE_JSON);
-    paths.push(PACKAGE_LOCK);
-    paths.push(CHANGELOG_MD);
-    paths.push(CHANGELOG_JSON);
-    paths.push(CARGO_LOCK);
-
-    for rel in &paths {
-        let path = root.join(rel);
-        if !path.is_file() {
-            return fail(format!(
-                "项目缺少版本文件：{rel}，只支持与 bump-version 兼容的项目"
-            ));
-        }
-        let real = path
-            .canonicalize()
-            .map_err(|e| BumpError(format!("无法解析 {rel}：{e}")))?;
-        if !real.starts_with(&canonical_root) {
-            return fail(format!("版本文件指向仓库外：{rel}"));
-        }
+    if sources::is_toiler(&root)? {
+        plan_toiler(&root, level, commits)
+    } else {
+        sources::plan(&root, level, commits)
     }
+}
 
+fn plan_toiler(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Result<Plan> {
     let read = |rel: &str| -> Result<String> {
-        std::fs::read_to_string(root.join(rel))
-            .map_err(|e| BumpError(format!("读取 {rel} 失败：{e}")))
+        sources::read_optional(root, rel)?
+            .ok_or_else(|| BumpError(format!("Toiler 项目缺少发布文件：{rel}")))
     };
 
     let current_raw = read_tauri_version(&read(TAURI_CONF)?)?;
     let current = Semver::parse(&current_raw)?;
-    let (next, _) = next_version(&current, level);
+    let (next, _) = next_version(&current, level)?;
     let new = next.render();
-    let tag = format!("v{new}");
 
     // ---- 变更记录 ----
     let changelog_md_text = read(CHANGELOG_MD)?;
@@ -619,14 +609,7 @@ pub fn plan(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Result<Plan
 
     let sections = changelog_sections(commits, &new);
     let today = today_local();
-    let mut block = format!("## [{new}] - {today}\n\n");
-    for section in &sections {
-        block.push_str(&format!("### {}\n\n", section.title));
-        for item in &section.items {
-            block.push_str(&format!("- {item}\n"));
-        }
-        block.push('\n');
-    }
+    let block = changelog_block(&new, &today, &sections);
     let new_md = format!(
         "{}{}{}",
         &changelog_md_text[..anchor],
@@ -702,6 +685,28 @@ pub fn plan(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Result<Plan
         content: lock_new,
     });
 
+    Ok(build_plan(current, new, edits, sections, block))
+}
+
+fn changelog_block(new: &str, today: &str, sections: &[Section]) -> String {
+    let mut block = format!("## [{new}] - {today}\n\n");
+    for section in sections {
+        block.push_str(&format!("### {}\n\n", section.title));
+        for item in &section.items {
+            block.push_str(&format!("- {item}\n"));
+        }
+        block.push('\n');
+    }
+    block
+}
+
+fn build_plan(
+    current: Semver,
+    new: String,
+    edits: Vec<PlannedEdit>,
+    sections: Vec<Section>,
+    block: String,
+) -> Plan {
     // planId：所有 (相对路径, 内容) 的 sha256。确认时比对，防止预览后被改动。
     let plan_id = {
         use sha2::{Digest, Sha256};
@@ -719,18 +724,18 @@ pub fn plan(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Result<Plan
             .collect::<String>()
     };
 
-    Ok(Plan {
+    Plan {
         current: current.render(),
+        tag: format!("v{new}"),
         version: new,
-        tag,
         // head 由调用方填（需要 git）。
         head: String::new(),
         plan_id,
-        files: paths.iter().map(|p| p.to_string()).collect(),
+        files: edits.iter().map(|e| e.rel.clone()).collect(),
         edits,
         sections,
         changelog_md: block,
-    })
+    }
 }
 
 /// 改写 `tauri.conf.json` 顶层 version（文本替换，不动其它字节）。
@@ -955,27 +960,18 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
 
     // 落盘。任一失败都保留现场（与 py 一致：不自动回滚，让用户自己看）。
     for edit in &plan.edits {
+        if !sources::check_file(&root_real, &edit.rel)? {
+            return fail(format!("版本文件 {} 已不存在，已停止升级", edit.rel));
+        }
         std::fs::write(&edit.path, &edit.content)
             .map_err(|e| BumpError(format!("写入 {} 失败：{e}", edit.rel)))?;
     }
 
-    // 落盘后复查 1：所有位置的版本号都应等于新版本。
-    for rel in CARGO_TOMLS {
-        let text = std::fs::read_to_string(root.join(rel))
-            .map_err(|e| BumpError(format!("读取 {rel} 失败：{e}")))?;
-        let versions: Vec<&str> = text
-            .lines()
-            .filter_map(|l| l.strip_prefix("version = \""))
-            .filter_map(|r| r.strip_suffix('"'))
-            .collect();
-        if !versions.contains(&plan.version.as_str()) {
-            return fail("升级后版本号未全部对齐，已停止提交");
+    // 不再假定每个项目都有 Cargo/Tauri；直接复核预览中的完整目标内容。
+    for edit in &plan.edits {
+        if sources::read_optional(&root_real, &edit.rel)?.as_deref() != Some(&edit.content) {
+            return fail(format!("{} 的内容与升级预览不一致，已停止提交", edit.rel));
         }
-    }
-    let tauri_text = std::fs::read_to_string(root.join(TAURI_CONF))
-        .map_err(|e| BumpError(format!("读取 {TAURI_CONF} 失败：{e}")))?;
-    if read_tauri_version(&tauri_text)? != plan.version {
-        return fail("升级后版本号未全部对齐，已停止提交");
     }
 
     // 落盘后复查 2：只有计划里的文件被改动。
@@ -984,7 +980,7 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
-    if changed.is_empty() || changed.iter().any(|c| !plan.files.contains(c)) {
+    if changed.len() != plan.files.len() || changed.iter().any(|c| !plan.files.contains(c)) {
         return fail("升级期间出现预期之外的文件改动，已停止提交");
     }
     // 落盘后复查 3：HEAD 没被并发移动。

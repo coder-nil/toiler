@@ -5,8 +5,17 @@
 
 ## 升级规则与流程
 
-以项目 `crates/toiler-desktop/tauri.conf.json` 的版本为基数，与
-`tools/bump-version.py` 共用同一套代码：
+Toiler 自身以桌面配置中的版本为基数，继续按 `tools/bump-version.py` 的发布规则同步各处版本和两份变更记录。其他仓库从 Git 根目录识别版本来源：
+
+| 项目 | 可识别的版本声明 | 一并更新 |
+|---|---|---|
+| npm 单包 | `package.json` 的顶层 `version` | 已存在且含根包版本的 `package-lock.json` / `npm-shrinkwrap.json` |
+| Cargo 单包 | `Cargo.toml` 的 `[package].version` | 已存在的 `Cargo.lock` 中对应的本地根包 |
+| Python | `pyproject.toml` 的 `[project].version`，或旧版 Poetry 的 `[tool.poetry].version` | — |
+| Tauri | 根目录或 `src-tauri/tauri.conf.json` 的顶层字符串 `version` | — |
+| 纯文本 | `VERSION` / `VERSION.txt`，内容为单个版本号 | — |
+
+多个版本来源、锁文件版本不一致、找不到静态版本或无法识别的发布布局不会自动升级。多包工作区请使用自身的发布工具。三档升级规则如下：
 
 | 当前版本 | 补丁版本 | 次要版本 | 主要版本 |
 |---|---|---|---|
@@ -14,7 +23,7 @@
 | `1.2.3-beta.1` | `1.2.3` | `1.3.0` | `2.0.0` |
 
 1. 点击升级级别，先只读预览新版本、涉及的文件，以及最近可达发布标签到 HEAD 的全部提交变更记录。
-2. 确认后同步 Cargo、Tauri、npm、锁文件及 Markdown/JSON 两份变更记录。
+2. 确认后只更新预览中的文件。非 Toiler 项目的变更记录只用于预览，不生成或改写变更记录文件。
 3. 只提交约定的版本文件，创建 `chore(release): 版本号升级至 <版本>` 提交。
 4. 在该提交上创建普通本地标签 `v<版本>`，不会签名，不会自动推送、构建或重启应用。
 
@@ -37,10 +46,9 @@
   的 `Origin` 改写成同一个回环地址。当前取舍是不为此加额外校验：本能力靠前端只在
   桌面壳里渲染入口来收口。若要真正的硬隔离，需要给桌面壳下发一次性令牌，
   让 `initialization_script` 注入、前端带在请求头里、服务端校验。
-- 项目需要包含 `tools/bump-version.py`，并与其约定的 Toiler 项目结构兼容；这不是通用的任意语言项目版本管理器。
-- 执行的是 Rust 实现，不执行项目中提供的 Python 内容。
+- 不要求项目提供 `tools/bump-version.py`，也不执行项目提供的版本脚本。
 - 仓库必须位于本地分支，工作区与暂存区干净，没有未跟踪文件，也不能有进行中的合并/变基/拣选操作。
-- 需要完整 Git 历史、已配置的提交者身份、已跟踪的版本文件；目标标签不能重名，版本文件不能指向仓库外。
+- 需要完整 Git 历史、已配置的提交者身份、已跟踪的版本文件；目标标签不能重名，版本文件不能经过符号链接。
 - 提交钩子失败或检测到并发修改时停止后续步骤；已经产生的文件或提交会保留并提示，不自动回滚，也不推送。
 
 这里的“自动提交与建标签”仅属于桌面确认后的发布流程。直接运行
@@ -50,6 +58,7 @@
 
 ```bash
 # Rust 侧的契约与安全边界
+cargo test -p toiler-server --lib version_bump
 cargo test -p toiler-server --test version_upgrade_contract
 # 开发者 CLI 用的 Python 脚本回归
 python3 -B -m unittest discover -s tools -p 'test_bump_version.py'

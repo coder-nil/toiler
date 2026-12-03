@@ -5784,6 +5784,7 @@ dependencies = [
  "toiler-session",
  "tokio",
  "tokio-util",
+ "toml_edit 0.20.2",
  "tower",
  "tower-http",
  "tracing",

@@ -42,7 +42,7 @@ fn rejects_malformed_versions() {
 #[test]
 fn patch_on_prerelease_promotes_instead_of_incrementing() {
     let current = Semver::parse("1.2.3-beta.1").unwrap();
-    let (next, note) = next_version(&current, Level::Patch);
+    let (next, note) = next_version(&current, Level::Patch).unwrap();
     assert_eq!(next.render(), "1.2.3");
     assert!(note.contains("预发布转正"), "{note}");
 }
@@ -59,9 +59,15 @@ fn increments_match_python_rules() {
         ("0.0.1", Level::Patch, "0.0.2"),
     ];
     for (current, level, want) in cases {
-        let (next, _) = next_version(&Semver::parse(current).unwrap(), level);
+        let (next, _) = next_version(&Semver::parse(current).unwrap(), level).unwrap();
         assert_eq!(next.render(), want, "{current} + {level:?}");
     }
+}
+
+#[test]
+fn version_increment_reports_overflow() {
+    let current = Semver::parse("1.0.18446744073709551615").unwrap();
+    assert!(next_version(&current, Level::Patch).is_err());
 }
 
 // ------------------------------------------------------- 提交分类
@@ -265,4 +271,193 @@ fn json_dump_matches_repo_formatting() {
     let text = dump_json(&json!({"version": "1.0.8", "nested": {"a": 1}}));
     assert!(text.contains("  \"version\": \"1.0.8\""));
     assert!(text.ends_with("}\n"));
+}
+
+fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for (rel, text) in files {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    root
+}
+
+#[test]
+fn npm_preview_and_confirm_change_only_root_package_versions() {
+    let manifest = "{\r\n  \"dependencies\": {\"version\": \"1.2.3\"},\r\n  \"version\": \"1.2.3\", \"name\": \"demo\"\r\n}\r\n";
+    let lock = r#"{"version":"1.2.3","packages":{"":{"version":"1.2.3"},"node_modules/version":{"version":"1.2.3"}}}"#;
+    let root = project(&[("package.json", manifest), ("package-lock.json", lock)]);
+    let root = root.path();
+    git(root, &["init"]).unwrap();
+    git(root, &["config", "user.name", "Toiler Test"]).unwrap();
+    git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+    git(root, &["config", "core.autocrlf", "false"]).unwrap();
+    git(root, &["config", "core.hooksPath", ".git/no-hooks"]).unwrap();
+    git(root, &["add", "--", "package.json", "package-lock.json"]).unwrap();
+    git(
+        root,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "feat: 初始提交",
+        ],
+    )
+    .unwrap();
+    let mut req = UpgradeRequest {
+        level: Level::Patch,
+        dry_run: true,
+        expected_head: None,
+        expected_version: None,
+        expected_plan: None,
+    };
+    let preview = upgrade(root, &req).unwrap();
+    assert_eq!(
+        preview["files"],
+        json!(["package.json", "package-lock.json"])
+    );
+    assert_eq!(preview["current"], "1.2.3");
+    assert_eq!(preview["version"], "1.2.4");
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        manifest
+    );
+    assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
+    assert!(git(root, &["tag", "--list"]).unwrap().is_empty());
+    req.dry_run = false;
+    req.expected_head = preview["head"].as_str().map(str::to_owned);
+    req.expected_version = preview["version"].as_str().map(str::to_owned);
+    assert!(upgrade(root, &req).unwrap_err().0.contains("重新预览"));
+    req.expected_plan = preview["planId"].as_str().map(str::to_owned);
+    let result = upgrade(root, &req).unwrap();
+    assert_eq!(
+        git(root, &["rev-parse", "refs/tags/v1.2.4"]).unwrap(),
+        result["commit"].as_str().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        manifest.replace(
+            "\"version\": \"1.2.3\", \"name\"",
+            "\"version\": \"1.2.4\", \"name\""
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("package-lock.json")).unwrap(),
+        lock.replacen("1.2.3", "1.2.4", 2)
+    );
+    assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
+}
+
+#[test]
+fn cargo_preview_updates_only_local_root_package() {
+    let manifest =
+        "[package]\nversion = '1.2.3' # 发布版本\nname = 'demo'\n\n[dependencies]\nlib = '1.2.3'\n";
+    let lock = "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"1.2.3\"\ndependencies = [\"lib\"]\n\n[[package]]\nname = \"lib\"\nversion = \"1.2.3\"\n";
+    let root = project(&[("Cargo.toml", manifest), ("Cargo.lock", lock)]);
+    let result = plan(root.path(), Level::Minor, &[]).unwrap();
+    assert_eq!(result.files, ["Cargo.toml", "Cargo.lock"]);
+    assert_eq!(
+        result.edits[0].content,
+        manifest.replace("'1.2.3' #", "\"1.3.0\" #")
+    );
+    assert_eq!(result.edits[1].content, lock.replacen("1.2.3", "1.3.0", 1));
+}
+
+#[test]
+fn recognizes_python_tauri_and_plain_version_files() {
+    for (path, old, new) in [
+        (
+            "pyproject.toml",
+            "[project]\nversion = \"2.1.0\"\n",
+            "[project]\nversion = \"3.0.0\"\n",
+        ),
+        (
+            "pyproject.toml",
+            "[tool.poetry]\nversion = \"2.1.0\"\n",
+            "[tool.poetry]\nversion = \"3.0.0\"\n",
+        ),
+        (
+            "src-tauri/tauri.conf.json",
+            r#"{"version":"2.1.0","bundle":{"version":"2.1.0"}}"#,
+            r#"{"version":"3.0.0","bundle":{"version":"2.1.0"}}"#,
+        ),
+        ("VERSION", "v2.1.0\r\n", "v3.0.0\r\n"),
+    ] {
+        let root = project(&[(path, old)]);
+        let result = plan(root.path(), Level::Major, &[]).unwrap();
+        assert_eq!(result.files, [path]);
+        assert_eq!(result.edits[0].content, new);
+    }
+}
+
+#[test]
+fn reports_unknown_ambiguous_or_out_of_sync_sources() {
+    let root = project(&[("package.json", "{}")]);
+    assert!(plan(root.path(), Level::Patch, &[])
+        .unwrap_err()
+        .0
+        .contains("未找到"));
+    let root = project(&[
+        ("package.json", r#"{"version":"1.0.0"}"#),
+        ("VERSION", "1.0.0\n"),
+    ]);
+    let error = plan(root.path(), Level::Patch, &[]).unwrap_err().0;
+    assert!(
+        error.contains("多个版本来源")
+            && error.contains("package.json")
+            && error.contains("VERSION")
+    );
+    let root = project(&[
+        ("package.json", r#"{"version":"1.0.0"}"#),
+        ("package-lock.json", r#"{"version":"2.0.0"}"#),
+    ]);
+    assert!(plan(root.path(), Level::Patch, &[])
+        .unwrap_err()
+        .0
+        .contains("不一致"));
+}
+
+#[test]
+fn toiler_release_still_updates_all_version_and_changelog_files() {
+    let root = project(&[
+        (TAURI_CONF, "{\n  \"identifier\": \"com.toiler.desktop\",\n  \"version\": \"1.0.7\",\n  \"bundle\": {}\n}\n"),
+        (PACKAGE_JSON, r#"{"version":"1.0.7"}"#),
+        (PACKAGE_LOCK, r#"{"version":"1.0.7","packages":{"":{"version":"1.0.7"}}}"#),
+        (CHANGELOG_MD, "# Changelog\n\n## [1.0.7]\n"),
+        (CHANGELOG_JSON, "[]\n"),
+        (CARGO_LOCK, LOCK_SAMPLE),
+    ]);
+    for (rel, name) in CARGO_TOMLS.into_iter().zip([
+        "toiler-poc",
+        "toiler-session",
+        "toiler-server",
+        "toiler-desktop",
+    ]) {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!("[package]\nname = \"{name}\"\nversion = \"1.0.7\"\n"),
+        )
+        .unwrap();
+    }
+    let result = plan(root.path(), Level::Patch, &[]).unwrap();
+    assert_eq!(result.version, "1.0.8");
+    assert_eq!(result.files.len(), 10);
+    assert!(result.edits.iter().all(|e| e.content.contains("1.0.8")));
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinked_version_sources() {
+    let outside = project(&[("VERSION", "1.2.3\n")]);
+    let root = project(&[]);
+    std::os::unix::fs::symlink(outside.path().join("VERSION"), root.path().join("VERSION"))
+        .unwrap();
+    assert!(plan(root.path(), Level::Patch, &[])
+        .unwrap_err()
+        .0
+        .contains("符号链接"));
 }

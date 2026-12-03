@@ -32,7 +32,10 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use toiler_server::{catalog::ModelCatalog, routes, state::AppState};
+use toiler_server::{
+    auth::AuthStore, catalog::ModelCatalog, models_json::ModelsFile, projects::ProjectStore,
+    routes, settings::SettingsFile, state::AppState, trust::TrustStore,
+};
 use tower::ServiceExt;
 
 /// 测试里服务绑定的回环地址；`Host` 与桌面窗口的 `Origin` 都用它。
@@ -66,7 +69,15 @@ fn app(cwd: &std::path::Path) -> axum::Router {
     // 允许根要包含 cwd，否则请求会先被「不在允许范围」挡掉，
     // 测不到我们关心的桌面壳闸门。`with_cwd` 会把 cwd 种进允许根。
     let catalog = ModelCatalog::from_config(json!({"providers": {}}), None).unwrap();
-    let state = AppState::with_cwd(cwd, catalog, cwd).with_binding("127.0.0.1", 30141);
+    let state = AppState::with_cwd(cwd.join("sessions"), catalog, cwd)
+        .with_stores(
+            AuthStore::new(cwd.join("auth.json")),
+            ModelsFile::at(cwd.join("models.json")),
+            SettingsFile::at(cwd.join("settings.json")),
+            ProjectStore::at(cwd.join("work.sqlite")),
+            TrustStore::at(cwd.join("trust.json")),
+        )
+        .with_binding("127.0.0.1", 30141);
     routes::router(state)
 }
 
