@@ -795,7 +795,7 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
             {visitedSections.has("shortcuts") && (
               <section hidden={activeSection !== "shortcuts"} aria-hidden={activeSection !== "shortcuts"} style={{ height: "100%", overflowY: "auto" }}>
                 <div className="settings-pane-head">{t("settings.shortcutsDescription")}</div>
-                <div style={{ width: "min(760px, 100%)", padding: "8px 18px 24px" }}>
+                <div style={{ width: "min(760px, 100%)", marginInline: "auto", padding: "8px 18px 24px" }}>
                   <div style={{ padding: "8px 0 2px", color: "var(--text-dim)", fontSize: 10, lineHeight: 1.45 }}>
                     {t("settings.shortcutsReadOnly")}
                   </div>
@@ -806,14 +806,14 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
                         <div style={{ paddingBottom: 6, color: "var(--text-muted)", fontSize: 10, fontWeight: 700, textTransform: "uppercase" }}>
                           {t(group.labelKey)}
                         </div>
-                        <div style={{ borderTop: "1px solid var(--border)" }}>
+                        <div style={{ marginInlineStart: 12, borderTop: "1px solid var(--border)" }}>
                           {shortcuts.map((shortcut) => (
                             <div key={shortcut.id} style={{ minHeight: 47, padding: "8px 0", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, borderBottom: "1px solid var(--border)" }}>
                               <span style={{ minWidth: 0, color: "var(--text)", fontSize: 12, lineHeight: 1.4 }}>
                                 {t(shortcut.labelKey)}
                                 {shortcut.noteKey && <span style={{ display: "block", marginTop: 2, color: "var(--text-dim)", fontSize: 10 }}>{t(shortcut.noteKey, { primary: isMac ? "⌘" : "Ctrl", alt: isMac ? "⌥" : "Alt" })}</span>}
                               </span>
-                              <span style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, flexWrap: "wrap", flexShrink: 0 }}>
+                              <span style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, flexWrap: "wrap", flexShrink: 0, maxWidth: "60%" }}>
                                 {getShortcutDisplayCombos(shortcut, isMac).map((combo, comboIndex) => (
                                   <span key={`${shortcut.id}-${comboIndex}`} style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
                                     {comboIndex > 0 && <span aria-hidden="true" style={{ marginRight: 2, color: "var(--text-dim)", fontSize: 10 }}>{t("settings.shortcutsOr")}</span>}
