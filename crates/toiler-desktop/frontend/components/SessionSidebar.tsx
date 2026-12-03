@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderPlus, GitBranch, GitCommitHorizontal, GitGraph, MessageSquare, PanelLeftClose, Pencil, Plus, RotateCw, Search, Speech, Star, Trash2, WandSparkles, X, Check, LoaderCircle } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import type { AppUpdateResponse } from "@/lib/api-types";
+import { ApiJsonError, readApiJson } from "@/lib/api-json";
 import { loadExplorerOpen, saveExplorerOpen } from "@/lib/file-explorer-state";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -499,6 +500,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [branchMenu, setBranchMenu] = useState<string | null>(null);
   const [branchMenuPosition, setBranchMenuPosition] = useState<BranchMenuPosition | null>(null);
   const [wtError, setWtError] = useState<string | null>(null);
+  const [pushBlocked, setPushBlocked] = useState<{ projectCwd: string | null; cwd: string; target?: string; checkout?: string; message: string } | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
   const [pendingSync, setPendingSync] = useState<{ action: "pull" | "push"; cwd: string } | null>(null);
   const [wtConfirmRemove, setWtConfirmRemove] = useState<string | null>(null);
@@ -1146,7 +1148,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (!targetBranch?.trim() || targetBranch === branch) return;
       body.branch = branch;
       body.targetBranch = targetBranch;
-    } else if (action === "checkout_remote_branch") {
+    } else if (action === "checkout_remote_branch" || action === "push_branch") {
       body.branch = branch;
     }
     setWtBusy(true);
@@ -1154,26 +1156,41 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setWtError(null);
     setBranchMenu(null);
     setRemoteBranchMenu(null);
+    let pushTarget: string | undefined;
     try {
+      if (action === "push") {
+        // 侧栏没有单独的预览弹窗，但仍绑定本次推送的目标和提交，不走旧版默认 refspec。
+        const query = new URLSearchParams({ cwd });
+        const preview = await readApiJson<{ token: string; remote: string; targetBranch: string }>(await fetch(`/api/git/push-preview?${query}`, { cache: "no-store" }));
+        body.previewToken = preview.token;
+        pushTarget = `${preview.remote}/${preview.targetBranch}`;
+      }
       const res = await fetch("/api/git", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = await res.json().catch(() => ({})) as { error?: string };
-      if (!res.ok || data.error) {
-        setWtError(data.error ?? `HTTP ${res.status}`);
-        return;
-      }
+      await readApiJson<unknown>(res);
       if (action === "merge_branch") setMergeBranchDialog(null);
       setWtRefreshKey((key) => key + 1);
     } catch (error) {
-      setWtError(error instanceof Error ? error.message : String(error));
+      const code = error instanceof ApiJsonError ? (error.body as { code?: string } | null)?.code : undefined;
+      if ((action === "push" || action === "push_branch") && (code === "push_needs_pull" || code === "push_merge_conflict" || code === "push_merge_blocked")) {
+        const checkout = action === "push_branch" ? branch : undefined;
+        const message = checkout ? t("gitPush.checkoutBeforePull", { branch: checkout })
+          : code === "push_merge_conflict" ? t("gitPush.mergeConflict")
+          : code === "push_merge_blocked" ? `${t("gitPush.mergeBlocked")} ${error instanceof Error ? error.message : ""}`
+          : t("gitPush.remoteChangedRetry");
+        setPushBlocked({ projectCwd: selectedCwd, cwd, target: pushTarget, checkout, message });
+        setWtRefreshKey((key) => key + 1);
+      } else {
+        setWtError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       setPendingSync(null);
       setWtBusy(false);
     }
-  }, [wtBusy]);
+  }, [selectedCwd, t, wtBusy]);
 
   const handleDeleteBranch = async (target: DeleteBranchDialogState, force: boolean) => {
     if (wtBusy || target.cwd !== selectedCwd) return;
@@ -2305,6 +2322,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         </div>
       </section>
 
+      {pushBlocked && pushBlocked.projectCwd === selectedCwd && <SidebarPushBlockedDialog
+        target={pushBlocked.target} message={pushBlocked.message}
+        onClose={() => setPushBlocked(null)}
+        onOpenGit={!pushBlocked.checkout && gitWorkspaceCwd !== pushBlocked.cwd ? () => {
+          setPushBlocked(null);
+          openRepositoryGitPanel(pushBlocked.cwd);
+        } : undefined}
+      />}
       {createBranchDialog && (
         <CreateBranchDialog
           value={newBranchName}
@@ -2383,6 +2408,31 @@ function BranchMenuButton({ label, disabled, danger, onClick }: { label: string;
       {label}
     </button>
   );
+}
+
+function SidebarPushBlockedDialog({ target, message, onClose, onOpenGit }: { target?: string; message: string; onClose: () => void; onOpenGit?: () => void }) {
+  const { t } = useI18n();
+  const titleId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, []);
+
+  return <dialog ref={dialog} className="git-pull-dialog" aria-labelledby={titleId}
+    onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+    onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    <form method="dialog" onSubmit={(event) => { event.preventDefault(); onClose(); }}>
+      <h2 id={titleId}>{t("gitPush.blockedTitle")}</h2>
+      <p className="git-confirm-note">{message}</p>
+      {target && <p className="git-confirm-note">{t("gitPush.pullFromTarget", { target })}</p>}
+      <div className="git-confirm-actions">
+        <button className="git-btn" type="submit" autoFocus>{t("git.pullRecoveryClose")}</button>
+        {onOpenGit && <button className="git-btn" type="button" onClick={onOpenGit}>{t("gitWorkspace.title")}</button>}
+      </div>
+    </form>
+  </dialog>;
 }
 
 function CreateBranchDialog({ value, busy, onChange, onCancel, onConfirm }: { value: string; busy: boolean; onChange: (value: string) => void; onCancel: () => void; onConfirm: () => void }) {

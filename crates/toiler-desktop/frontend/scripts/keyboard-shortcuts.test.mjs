@@ -78,6 +78,8 @@ for (const [platform, primary, alt, shift] of [
     assert.deepEqual(display("new-session"), [[primary, "N"]]);
     assert.deepEqual(display("toggle-sidebar"), [[primary, "B"]]);
     assert.deepEqual(display("refresh-chat"), [[primary, "R"], ["F5"]]);
+    assert.equal(byId.get("select-all-file")?.group, "editor");
+    assert.deepEqual(display("select-all-file"), [[primary, "A"]]);
     assert.deepEqual(display("steer-response"), [[alt, "F"]]);
     assert.deepEqual(display("redo-edit"), isMac ? [[primary, shift, "Z"]] : [[primary, shift, "Z"], ["Ctrl", "Y"]]);
     assert.deepEqual(display("redo-file-edit"), isMac ? [[primary, "U"], [primary, "Y"]] : [[primary, "U"]]);

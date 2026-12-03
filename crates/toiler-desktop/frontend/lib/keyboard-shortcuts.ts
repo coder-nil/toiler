@@ -100,6 +100,7 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcutDefinition[] = [
   { id: "save-file", group: "editor", labelKey: "settings.shortcutSaveFile", combos: [["Ctrl/Cmd", "S"]] },
   { id: "toggle-line-comment", group: "editor", labelKey: "settings.shortcutToggleLineComment", combos: [["Ctrl/Cmd", "/"]] },
   { id: "format-file", group: "editor", labelKey: "settings.shortcutFormatFile", combos: [["Alt", "F"]], noteKey: "settings.shortcutFormatFileNote" },
+  { id: "select-all-file", group: "editor", labelKey: "settings.shortcutSelectAllFile", combos: [["Ctrl/Cmd", "A"]] },
   { id: "select-next-occurrence", group: "editor", labelKey: "settings.shortcutSelectNextOccurrence", combos: [["Ctrl/Cmd", "D"]] },
   { id: "editor-suggestions", group: "editor", labelKey: "settings.shortcutEditorSuggestions", combos: [["Ctrl/Cmd", "Space"]] },
   { id: "undo-edit", group: "editor", labelKey: "settings.shortcutUndoEdit", combos: [["Ctrl/Cmd", "Z"]], noteKey: "settings.shortcutUndoEditNote" },

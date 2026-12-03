@@ -645,8 +645,8 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
     { id: "skills", label: t("common.skills"), description: t("settings.skillsDescription"), disabled: !hasProject },
     { id: "mcp", label: t("settings.mcp"), description: t("settings.mcpDescription"), disabled: false },
     { id: "mobile", label: t("settings.mobile"), description: t("settings.mobileDescription"), disabled: false },
-    { id: "shortcuts", label: t("settings.shortcuts"), description: t("settings.shortcutsDescription"), disabled: false },
-  ] satisfies Array<{ id: SettingsSection; label: string; description: string; disabled: boolean }>;
+    { id: "shortcuts", label: t("settings.shortcuts"), disabled: false },
+  ] satisfies Array<{ id: SettingsSection; label: string; description?: string; disabled: boolean }>;
 
   // 标题条上写的是“当前面板名”，不是固定的“设置”。桌面应用的对话框就是这样：
   // 左边侧栏切换面板，标题条跟着变，面板内部不再重复一个 15px 大标题。
@@ -723,6 +723,7 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
             <nav aria-label={t("settings.title")} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               {settingsItems.map((item) => {
                 const selected = activeSection === item.id;
+                const description = item.disabled ? t("settings.requiresProject") : item.description;
                 return (
                   <button
                     key={item.id}
@@ -746,7 +747,7 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
                     </span>
                     <span style={{ minWidth: 0, flex: 1 }}>
                       <span style={{ display: "block", fontSize: 12, fontWeight: selected ? 650 : 500 }}>{item.label}</span>
-                      {isMobile && <span style={{ display: "block", marginTop: 2, color: "var(--text-dim)", fontSize: 10, lineHeight: 1.35 }}>{item.disabled ? t("settings.requiresProject") : item.description}</span>}
+                      {isMobile && description && <span style={{ display: "block", marginTop: 2, color: "var(--text-dim)", fontSize: 10, lineHeight: 1.35 }}>{description}</span>}
                     </span>
                     {isMobile && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: "var(--text-dim)", flexShrink: 0 }}><path d="m9 18 6-6-6-6" /></svg>}
                   </button>
@@ -794,7 +795,6 @@ export function SettingsPanel({ cwd, hasProject, projectTrusted, sessionId, onCl
 
             {visitedSections.has("shortcuts") && (
               <section hidden={activeSection !== "shortcuts"} aria-hidden={activeSection !== "shortcuts"} style={{ height: "100%", overflowY: "auto" }}>
-                <div className="settings-pane-head">{t("settings.shortcutsDescription")}</div>
                 <div style={{ width: "min(760px, 100%)", marginInline: "auto", padding: "8px 18px 24px" }}>
                   <div style={{ padding: "8px 0 2px", color: "var(--text-dim)", fontSize: 10, lineHeight: 1.45 }}>
                     {t("settings.shortcutsReadOnly")}

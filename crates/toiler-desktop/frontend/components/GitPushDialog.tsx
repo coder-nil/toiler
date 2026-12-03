@@ -23,12 +23,15 @@ function load<T>(endpoint: string, cwd: string, params: Record<string, string>, 
   return fetch(`/api/git/${endpoint}?${new URLSearchParams({ cwd, ...params })}`, { signal, cache: "no-store" }).then((response) => readApiJson<T>(response));
 }
 
-export function GitPushDialog({ cwd, remoteName, committed, onCancel, onPush }: {
+export type GitPushFailure = { kind: "merge-conflict"; path?: string } | { kind: "other"; message: string };
+
+export function GitPushDialog({ cwd, remoteName, committed, onCancel, onPush, onResolveConflict }: {
   cwd: string;
   remoteName: string;
   committed: boolean;
   onCancel: () => void;
-  onPush: (preview: GitPushPreview) => Promise<string | null>;
+  onPush: (preview: GitPushPreview) => Promise<GitPushFailure | null>;
+  onResolveConflict: (path?: string) => void;
 }) {
   const { locale, t } = useI18n();
   const titleId = useId();
@@ -40,11 +43,14 @@ export function GitPushDialog({ cwd, remoteName, committed, onCancel, onPush }: 
   const [hash, setHash] = useState<string>();
   const [detail, setDetail] = useState<{ hash: string; data?: GitHistoryCommit; error?: string }>();
   const [error, setError] = useState<string>();
-  const [pushError, setPushError] = useState<string>();
+  const [pushError, setPushError] = useState<GitPushFailure>();
   const [paging, setPaging] = useState(false);
   const [pushing, setPushing] = useState(false);
   const selected = detail?.hash === hash ? detail : undefined;
   const commit = selected?.data;
+  const conflict = pushError?.kind === "merge-conflict" ? pushError : undefined;
+  const failureMessage = conflict ? t("gitPush.mergeConflict")
+    : error ?? (pushError?.kind === "other" ? pushError.message : undefined);
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -102,7 +108,7 @@ export function GitPushDialog({ cwd, remoteName, committed, onCancel, onPush }: 
   }
 
   async function confirm() {
-    if (!preview?.commits.length || pushing || paging || error || pushError) return;
+    if (!preview || pushing || paging || error || pushError) return;
     setPushing(true);
     const failure = await onPush(preview);
     if (failure !== null) {
@@ -169,13 +175,15 @@ export function GitPushDialog({ cwd, remoteName, committed, onCancel, onPush }: 
       <footer className={styles.footer}>
         <div className={styles.notes}>
           {committed && <span>{t("gitPush.committed")}</span>}
-          {(error || pushError) && <p role="alert">{error || pushError} <button type="button" onClick={retry}>{t("gitPush.reload")}</button></p>}
+          {preview && !failureMessage && <span role={pushing ? "status" : undefined}>{t(pushing ? "gitPush.syncing" : "gitPush.syncOnConfirm")}</span>}
+          {failureMessage && <p role="alert">{failureMessage} {!conflict && <button type="button" onClick={retry}>{t("gitPush.reload")}</button>}</p>}
         </div>
         <div className={styles.buttons}>
           <button type="button" ref={cancel} disabled={pushing} onClick={onCancel}>{t("sidebar.cancel")}</button>
-          <button type="button" className={styles.primary} disabled={!preview?.commits.length || pushing || paging || Boolean(error || pushError)} onClick={() => void confirm()}>
-            {t(pushing ? "git.working" : "git.push")}
-          </button>
+          {conflict ? <button type="button" className={styles.primary} onClick={() => onResolveConflict(conflict.path)}>{t(conflict.path ? "git.pullOpenConflict" : "gitWorkspace.title")}</button>
+            : <button type="button" className={styles.primary} disabled={!preview || pushing || paging || Boolean(error || pushError)} onClick={() => void confirm()}>
+              {t(pushing ? "git.working" : "git.push")}
+            </button>}
         </div>
       </footer>
     </div>

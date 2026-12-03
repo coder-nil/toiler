@@ -7,6 +7,7 @@ import { type EditorProps, type OnMount } from "@monaco-editor/react";
 // "use client" 的模块也走一遍 import，值导入会直接让服务端崩溃。
 import type * as monaco from "monaco-editor";
 import { listenForNativeEditorHistory } from "@/lib/editor-history";
+import { listenForNativeEditorSelectAll } from "@/lib/editor-select-all";
 
 export interface MonacoEditorHandle {
   focus: () => void;
@@ -278,6 +279,7 @@ export function MonacoFileEditor({
       undoRedoSilently(action === "undo");
       return true;
     });
+    const removeNativeSelectAllListener = listenForNativeEditorSelectAll(editor);
 
     // 粘贴单独成一步：WebKit 的原生粘贴可能和前面的键入落到同一个 undo 元素，
     // 一次 Cmd+Z 就只撤掉一半（或看起来「粘贴的内容撤不掉」）。在 Monaco 处理
@@ -294,6 +296,7 @@ export function MonacoFileEditor({
       document.removeEventListener("keydown", handleUndoRedoKey, true);
       document.removeEventListener("paste", handlePasteBoundary, true);
       removeNativeHistoryListener();
+      removeNativeSelectAllListener();
     };
 
     // 工具栏按钮的可用状态：撤销本身也会改内容，所以同一个回调同时负责两者。

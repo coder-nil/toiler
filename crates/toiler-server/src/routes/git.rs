@@ -110,12 +110,13 @@ pub async fn command(
         }
     }
     let action = body.get("action").and_then(Value::as_str);
-    if (action == Some("push") && body.get("previewToken").is_some())
+    if matches!(action, Some("pull" | "push_branch"))
+        || (action == Some("push") && body.get("previewToken").is_some())
         || matches!(action, Some("add_remote" | "remove_remote"))
         || (body.get("remoteName").is_some()
             && matches!(
                 action,
-                Some("set_remote_url" | "fetch" | "pull" | "push" | "push_tag" | "push_tags")
+                Some("set_remote_url" | "fetch" | "push" | "push_tag" | "push_tags")
             ))
     {
         let preview = action == Some("push") && body.get("previewToken").is_some();
@@ -240,11 +241,37 @@ async fn in_history_repository<T: serde::Serialize + Send + 'static>(
         if !state.roots().allows_real(&root) {
             return Err((403, "Access denied".to_owned()));
         }
-        job(&root).map_err(|error| (400, error.message))
+        Ok(job(&root))
     })
     .await
     {
-        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Ok(Ok(value))) => Json(value).into_response(),
+        Ok(Ok(Err(error))) => match (error.pull_recovery, error.push_merge_error) {
+            (Some(recovery), _) => (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": error.message, "pullRecovery": recovery })),
+            )
+                .into_response(),
+            (None, Some(kind)) => (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": error.message,
+                    "code": match kind {
+                        gitsvc::PushMergeError::Conflict => "push_merge_conflict",
+                        gitsvc::PushMergeError::Blocked => "push_merge_blocked",
+                    },
+                })),
+            ).into_response(),
+            (None, None) if error.push_needs_pull => (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "The push target has commits not included locally; pull and merge before pushing",
+                    "code": "push_needs_pull"
+                })),
+            )
+                .into_response(),
+            (None, None) => git_error(400, &error.message),
+        },
         Ok(Err((status, message))) => git_error(status, &message),
         Err(message) => git_error(500, &message),
     }
@@ -334,9 +361,7 @@ pub async fn set_branch_favorite(
     let projects = state.projects().clone();
     in_history_repository(state, body.cwd, move |root| {
         if !gitsvc::history::refs(root)?.has_branch(&body.reference) {
-            return Err(gitsvc::GitError {
-                message: "Branch not found".into(),
-            });
+            return Err(gitsvc::err("Branch not found"));
         }
         projects
             .set_git_branch_favorite(root, &body.reference, body.favorite)
@@ -347,9 +372,7 @@ pub async fn set_branch_favorite(
 }
 
 fn favorite_error(error: anyhow::Error) -> gitsvc::GitError {
-    gitsvc::GitError {
-        message: error.to_string(),
-    }
+    gitsvc::err(error.to_string())
 }
 
 pub async fn history_page(

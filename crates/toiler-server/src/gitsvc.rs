@@ -35,6 +35,7 @@ use crate::git_credentials::{CredentialStore, GitCredential};
 
 pub(crate) mod conflicts;
 pub(crate) mod history;
+mod pull;
 mod remotes;
 
 /// 单文件参与 diff / 行数统计的上限（pi 的 `1060._4`，256 KiB）。
@@ -42,10 +43,19 @@ pub const MAX_DIFF_FILE_BYTES: u64 = 262_144;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// git 调用的错误：保留 stderr，路由用它回 400。
+/// Git 调用的错误：保留 stderr，对可恢复的操作补充结构化指引。
 #[derive(Debug, Clone)]
 pub struct GitError {
     pub message: String,
+    pub pull_recovery: Option<pull::Recovery>,
+    pub push_needs_pull: bool,
+    pub push_merge_error: Option<PushMergeError>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum PushMergeError {
+    Conflict,
+    Blocked,
 }
 
 impl std::fmt::Display for GitError {
@@ -56,9 +66,12 @@ impl std::fmt::Display for GitError {
 
 impl std::error::Error for GitError {}
 
-fn err(message: impl Into<String>) -> GitError {
+pub(crate) fn err(message: impl Into<String>) -> GitError {
     GitError {
         message: message.into(),
+        pull_recovery: None,
+        push_needs_pull: false,
+        push_merge_error: None,
     }
 }
 
@@ -188,11 +201,29 @@ fn run_git_inner(
     extra_env: &[(&str, String)],
     trim: bool,
 ) -> Result<String, GitError> {
-    let stdout = read_git_stdout(cwd, args, timeout, extra_env, |mut stdout| {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        Ok(bytes)
-    })?;
+    let stdout = read_git_stdout_with_error(
+        cwd,
+        args,
+        timeout,
+        extra_env,
+        |code| code == 0,
+        |mut stdout| {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            Ok(bytes)
+        },
+        |stdout, error| {
+            if args.starts_with(&["push", "--porcelain"]) {
+                error.push_needs_pull = String::from_utf8_lossy(stdout).lines().any(|line| {
+                    line.starts_with("!\t")
+                        && matches!(
+                            line.rsplit('\t').next(),
+                            Some("[rejected] (fetch first)" | "[rejected] (non-fast-forward)")
+                        )
+                });
+            }
+        },
+    )?;
     let stdout = String::from_utf8_lossy(&stdout).into_owned();
     Ok(if trim {
         stdout.trim().to_owned()
@@ -218,6 +249,18 @@ fn read_git_stdout_matching<T: Send + 'static>(
     extra_env: &[(&str, String)],
     accepts_code: impl FnOnce(i32) -> bool,
     read: impl FnOnce(ChildStdout) -> Result<T, GitError> + Send + 'static,
+) -> Result<T, GitError> {
+    read_git_stdout_with_error(cwd, args, timeout, extra_env, accepts_code, read, |_, _| {})
+}
+
+fn read_git_stdout_with_error<T: Send + 'static>(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    extra_env: &[(&str, String)],
+    accepts_code: impl FnOnce(i32) -> bool,
+    read: impl FnOnce(ChildStdout) -> Result<T, GitError> + Send + 'static,
+    on_error: impl FnOnce(&T, &mut GitError),
 ) -> Result<T, GitError> {
     // 本机没装 git 时直接返回，不去 spawn。在 Windows 上每次 spawn 找不到
     // 可执行文件都要把 PATH 扫一遍，面板刷新是高频路径，没必要白花这个代价。
@@ -272,11 +315,15 @@ fn read_git_stdout_matching<T: Send + 'static>(
     let stderr = String::from_utf8_lossy(&stderr);
     if !status.code().is_some_and(accepts_code) {
         let message = stderr.trim();
-        return Err(err(if message.is_empty() {
+        let mut error = err(if message.is_empty() {
             format!("git 退出码 {:?}", status.code())
         } else {
             message.to_string()
-        }));
+        });
+        if let Ok(Ok(output)) = &stdout {
+            on_error(output, &mut error);
+        }
+        return Err(error);
     }
     stdout.map_err(|_| err("无法读取 Git 命令输出"))?
 }
@@ -1652,100 +1699,13 @@ fn resolve_credential(
         .map(|saved| (saved.kind, saved.username, saved.secret)))
 }
 
-/// 提交前只做可安全保留暂存区的快进，不自动搁置改动，也不改写本地提交。
-fn update_before_commit(root: &Path, body: &Value) -> Result<(), GitError> {
+/// 提交只写本地；合并、优选等操作仍由各自的「继续」入口完成。
+fn check_local_commit(root: &Path) -> Result<(), GitError> {
     if operation_in_progress(root).is_some() || !conflicts::paths(root)?.is_empty() {
         return Err(err(
             "Finish or abort the current Git operation and resolve conflicts before committing",
         ));
     }
-
-    let branch = run_git(root, &["branch", "--show-current"], STATUS_TIMEOUT)?;
-    if branch.is_empty() {
-        return Ok(());
-    }
-    let branch_ref = format!("refs/heads/{branch}");
-    let upstream = run_git(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
-            &branch_ref,
-        ],
-        STATUS_TIMEOUT,
-    )?;
-    let Some((remote, source, target)) = upstream.lines().find_map(|line| {
-        let mut fields = line.split('\0');
-        (fields.next()? == branch_ref).then_some((fields.next()?, fields.next()?, fields.next()?))
-    }) else {
-        // 首次提交时分支引用还不存在。
-        return Ok(());
-    };
-    if remote.is_empty() && source.is_empty() && target.is_empty() {
-        return Ok(());
-    }
-    if remote.is_empty() || source.is_empty() || target.is_empty() {
-        return Err(err(
-            "The branch upstream is not configured correctly; update it before committing",
-        ));
-    }
-
-    let head = run_git(root, &["rev-parse", "--verify", "HEAD"], STATUS_TIMEOUT)?;
-    if remote != "." {
-        let url = run_git(root, &["remote", "get-url", "--", remote], STATUS_TIMEOUT)?;
-        // 手填凭据只用于面板标明的 URL；其它上游用自己的已存凭据或 Git 的凭据助手。
-        let empty = Value::Null;
-        let credentials = if body.get("credentialRemote").and_then(Value::as_str) == Some(&url) {
-            body
-        } else {
-            &empty
-        };
-        // 显式刷新跟踪引用，不会把缓存的引用误当成刚检查过的上游。
-        let refspec = format!("+{source}:{target}");
-        run_remote_action_for_url(
-            root,
-            &[
-                "fetch",
-                "--no-prune",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "--no-write-fetch-head",
-                "--",
-                remote,
-                &refspec,
-            ],
-            credentials,
-            &CredentialStore::default(),
-            Some(&url),
-        )?;
-        if run_git(root, &["branch", "--show-current"], STATUS_TIMEOUT)? != branch
-            || run_git(root, &["rev-parse", "--verify", "HEAD"], STATUS_TIMEOUT)? != head
-        {
-            return Err(err(
-                "The checked-out branch changed during the update check; review it and retry",
-            ));
-        }
-    }
-
-    let tip = run_git(root, &["rev-parse", "--verify", target], STATUS_TIMEOUT)?;
-    let range = format!("{head}...{tip}");
-    let counts = run_git(
-        root,
-        &["rev-list", "--left-right", "--count", &range],
-        STATUS_TIMEOUT,
-    )?;
-    let mut counts = counts.split_whitespace();
-    let (Some(ahead), Some(behind)) = (counts.next(), counts.next()) else {
-        return Err(err("Unable to compare the branch with its upstream"));
-    };
-    if behind == "0" {
-        return Ok(());
-    }
-    if ahead != "0" {
-        return Err(err("The branch and its upstream have diverged. Pull and resolve any conflicts before committing; set aside pending changes first if Git requires it"));
-    }
-    run_git(root, &["merge", "--ff-only", "--no-autostash", &tip], ACTION_TIMEOUT)
-        .map_err(|error| err(format!("Cannot fast-forward before committing. If local changes overlap, set them aside without discarding them, then pull and retry.\n{}", error.message)))?;
     Ok(())
 }
 
@@ -1767,6 +1727,7 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
     let lock = repo_lock(&root);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let selected = remotes::requested_name(body)?;
+    let mut pull_backup = None;
 
     match action {
         "stage" | "unstage" | "discard" => {
@@ -1821,29 +1782,37 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
         }
         "commit" => {
             let message = require_str(body, "message")?;
-            update_before_commit(&root, body)?;
+            check_local_commit(&root)?;
             run_git(&root, &["commit", "-m", message], ACTION_TIMEOUT)?;
         }
         "push" if body.get("previewToken").is_some() => {
             history::push::confirm(&root, body, require_str(body, "previewToken")?)?;
         }
-        "fetch" | "pull" | "push" | "push_tag" | "push_tags" if selected.is_some() => {
+        "pull" => {
+            let rebase = body.get("rebase").and_then(Value::as_bool) == Some(true);
+            pull_backup = pull::run(&root, rebase, || {
+                if let Some(name) = selected {
+                    remotes::network(&root, action, name, body)
+                } else {
+                    let args: &[&str] = if rebase {
+                        &["pull", "--rebase"]
+                    } else {
+                        &["pull", "--no-rebase", "--no-autostash"]
+                    };
+                    run_remote_action(&root, args, body)
+                }
+            })?;
+        }
+        "fetch" | "push" | "push_tag" | "push_tags" if selected.is_some() => {
             remotes::network(&root, action, selected.unwrap_or_default(), body)?;
         }
-        "fetch" | "pull" | "push" => {
-            let args: Vec<&str> = match action {
-                "fetch" => vec!["fetch", "--prune"],
-                "pull" => vec![
-                    "pull",
-                    if body.get("rebase").and_then(Value::as_bool) == Some(true) {
-                        "--rebase"
-                    } else {
-                        "--no-rebase"
-                    },
-                ],
-                _ => vec!["push"],
+        "fetch" | "push" => {
+            let args: &[&str] = if action == "fetch" {
+                &["fetch", "--prune"]
+            } else {
+                &["push"]
             };
-            run_remote_action(&root, &args, body)?;
+            run_remote_action(&root, args, body)?;
         }
         "add_remote" | "remove_remote" => {
             remotes::edit(&root, action, require_str(body, "remoteName")?, body)?;
@@ -1993,14 +1962,22 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
         "push_branch" => {
             let (branch, remote, remote_branch) =
                 branch_upstream(&root, require_str(body, "branch")?)?;
-            run_git(
+            let url = remotes::push_url(&root, &remote)?;
+            run_remote_action_for_url(
                 &root,
                 &[
                     "push",
+                    "--porcelain",
+                    "--no-force",
+                    "--no-follow-tags",
+                    "--recurse-submodules=no",
+                    "--",
                     &remote,
                     &format!("refs/heads/{branch}:refs/heads/{remote_branch}"),
                 ],
-                ACTION_TIMEOUT,
+                &Value::Null,
+                &CredentialStore::default(),
+                Some(&url),
             )?;
         }
         "merge_branch" => {
@@ -2059,6 +2036,9 @@ pub fn action(cwd: &Path, body: &Value) -> Result<Value, GitError> {
         cwd.to_path_buf()
     };
     status["untrackedPaths"] = json!(untracked_paths(&untracked));
+    if let Some(backup) = pull_backup {
+        status["pullBackup"] = json!(backup);
+    }
     Ok(status)
 }
 
@@ -2236,11 +2216,12 @@ mod tests {
     }
 
     #[test]
-    fn commit_fetches_non_origin_upstream_before_committing_only_staged_changes() {
+    fn commit_does_not_fetch_or_merge_and_only_commits_staged_changes() {
         let (dir, writer, local) = commit_sync_repos();
         push_commit_sync_update(dir.path(), &writer);
-        // 保证检查前的远程跟踪引用还没有发现更新。
+        // 上游有新提交，但提交后本地跟踪引用和已检出的文件都不应更新。
         assert_eq!(upstream_status(&local).2, 0);
+        let base = run_git(&local, &["rev-parse", "HEAD"], STATUS_TIMEOUT).unwrap();
         std::fs::write(local.join("pending.txt"), "staged\n").unwrap();
         git(&local, &["add", "pending.txt"]);
         std::fs::write(local.join("pending.txt"), "unstaged\n").unwrap();
@@ -2249,13 +2230,12 @@ mod tests {
         assert_eq!(result["ahead"], 1);
         assert_eq!(result["behind"], 0);
         assert_eq!(
-            run_git(
-                &local,
-                &["log", "-1", "--format=%s", "HEAD^"],
-                STATUS_TIMEOUT
-            )
-            .unwrap(),
-            "上游更新"
+            run_git(&local, &["rev-parse", "HEAD^"], STATUS_TIMEOUT).unwrap(),
+            base
+        );
+        assert_eq!(
+            std::fs::read_to_string(local.join("shared.txt")).unwrap(),
+            "base\n"
         );
         assert_eq!(
             run_git(&local, &["show", "HEAD:pending.txt"], STATUS_TIMEOUT).unwrap(),
@@ -2268,16 +2248,13 @@ mod tests {
     }
 
     #[test]
-    fn commit_stops_when_fast_forward_overlaps_or_fetch_fails() {
+    fn commit_allows_overlapping_changes_even_when_remote_is_unavailable() {
         let (dir, writer, local) = commit_sync_repos();
         push_commit_sync_update(dir.path(), &writer);
         std::fs::write(local.join("shared.txt"), "staged\n").unwrap();
         git(&local, &["add", "shared.txt"]);
-        let body = json!({"action": "commit", "message": "不应提交"});
+        let body = json!({"action": "commit", "message": "仅本地提交"});
         let head = run_git(&local, &["rev-parse", "HEAD"], STATUS_TIMEOUT).unwrap();
-
-        let failure = action(&local, &body).unwrap_err();
-        assert!(failure.message.contains("Cannot fast-forward"), "{failure}");
         git(
             &local,
             &[
@@ -2287,14 +2264,13 @@ mod tests {
                 dir.path().join("missing.git").to_str().unwrap(),
             ],
         );
-        assert!(action(&local, &body).is_err());
-
+        action(&local, &body).unwrap();
         assert_eq!(
-            run_git(&local, &["rev-parse", "HEAD"], STATUS_TIMEOUT).unwrap(),
+            run_git(&local, &["rev-parse", "HEAD^"], STATUS_TIMEOUT).unwrap(),
             head
         );
         assert_eq!(
-            run_git(&local, &["show", ":shared.txt"], STATUS_TIMEOUT).unwrap(),
+            run_git(&local, &["show", "HEAD:shared.txt"], STATUS_TIMEOUT).unwrap(),
             "staged"
         );
         assert_eq!(
@@ -2305,7 +2281,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_requires_diverged_branch_and_pending_merge_to_be_resolved() {
+    fn commit_allows_divergence_but_requires_pending_merge_to_be_finished_separately() {
         let (dir, writer, local) = commit_sync_repos();
         std::fs::write(local.join("shared.txt"), "local\n").unwrap();
         git(&local, &["commit", "-qam", "本地历史"]);
@@ -2313,20 +2289,18 @@ mod tests {
         std::fs::write(local.join("pending.txt"), "pending\n").unwrap();
         git(&local, &["add", "pending.txt"]);
         let body = json!({"action": "commit", "message": "本地提交"});
-        let failure = action(&local, &body).unwrap_err();
-        assert!(failure.message.contains("diverged"), "{failure}");
+        git(&local, &["fetch", "team"]);
         assert_eq!(upstream_status(&local).1, 1);
         assert_eq!(upstream_status(&local).2, 1);
-        git(&local, &["stash", "push", "-q"]);
+        action(&local, &body).unwrap();
+        assert_eq!(upstream_status(&local).1, 2);
         assert!(action(&local, &json!({"action": "pull"})).is_err());
         assert_eq!(conflicts::paths(&local).unwrap(), ["shared.txt"]);
         assert!(action(&local, &body).is_err());
         std::fs::write(local.join("shared.txt"), "resolved\n").unwrap();
         git(&local, &["add", "shared.txt"]);
         assert!(action(&local, &body).is_err());
-        git(&local, &["-c", "core.editor=true", "merge", "--continue"]);
-        git(&local, &["stash", "pop", "--index", "-q"]);
-        let result = action(&local, &body).unwrap();
+        let result = action(&local, &json!({"action": "continue"})).unwrap();
         assert_eq!(result["behind"], 0);
         assert_eq!(
             run_git(&local, &["show", "HEAD:pending.txt"], STATUS_TIMEOUT).unwrap(),

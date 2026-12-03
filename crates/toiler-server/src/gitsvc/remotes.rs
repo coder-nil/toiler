@@ -176,7 +176,12 @@ pub(super) fn network(root: &Path, action: &str, name: &str, body: &Value) -> Re
         } else {
             "--no-rebase"
         };
-        vec!["pull", mode, "--no-recurse-submodules", "--", name, &source]
+        let mut args = vec!["pull", mode, "--no-recurse-submodules"];
+        if mode == "--no-rebase" {
+            args.push("--no-autostash");
+        }
+        args.extend(["--", name, &source]);
+        args
     } else {
         vec!["fetch", "--prune", "--no-recurse-submodules", "--", name]
     };

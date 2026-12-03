@@ -3956,6 +3956,161 @@ fn history_fixture_git_at(
         .to_string()
 }
 
+/// 拉取先尝试原生合并；只有 Git 拒绝覆盖本地改动时才搁置并重试。
+#[tokio::test]
+async fn git_pull_recovers_local_changes_without_dropping_backups() {
+    for scenario in [
+        "unrelated",
+        "restored",
+        "restore-conflict",
+        "untracked-collision",
+        "merge-conflict",
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let base = sandbox.path();
+        let repo = base.join("repo");
+        let remote = base.join("remote.git");
+        let store = base.join("store");
+        for path in [&repo, &remote, &store] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let git = |args: &[&str]| history_fixture_git(base, &repo, args);
+        history_fixture_git(base, &remote, &["init", "--bare", "-qb", "main"]);
+        git(&["init", "-qb", "main"]);
+        git(&["config", "user.name", "测试作者"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "commit.gpgSign", "false"]);
+        git(&["config", "pull.ff", "true"]);
+        let initial = (0..24).map(|i| format!("line {i}\n")).collect::<String>();
+        let write = |path: &str, text: &str| std::fs::write(repo.join(path), text).unwrap();
+        write("main.txt", &initial);
+        write("staged.txt", "base\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&["push", "-qu", "origin", "main"]);
+        let baseline = git(&["rev-parse", "HEAD"]);
+        write("scratch.txt", "previous backup\n");
+        git(&["stash", "push", "-u", "-m", "previous backup"]);
+        let previous = git(&["rev-parse", "refs/stash"]);
+        git(&["checkout", "-qb", "incoming"]);
+        write("main.txt", &initial.replace("line 0\n", "remote\n"));
+        if scenario == "untracked-collision" {
+            write("scratch.txt", "remote file\n");
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "remote update"]);
+        let remote_tip = git(&["rev-parse", "HEAD"]);
+        git(&["push", "-q", "origin", "incoming:main"]);
+        git(&["checkout", "-q", "main"]);
+        if scenario == "merge-conflict" {
+            write(
+                "main.txt",
+                &initial.replace("line 0\n", "committed local edit\n"),
+            );
+            git(&["commit", "-qam", "local commit"]);
+        }
+        write("staged.txt", "staged\n");
+        git(&["add", "staged.txt"]);
+        write("staged.txt", "staged then edited\n");
+        match scenario {
+            "restored" => write("main.txt", &initial.replace("line 22", "local edit")),
+            "restore-conflict" => write(
+                "main.txt",
+                &initial.replace("line 0\n", "uncommitted edit\n"),
+            ),
+            "merge-conflict" => write(
+                "main.txt",
+                &initial
+                    .replace("line 0\n", "committed local edit\n")
+                    .replace("line 22", "local edit"),
+            ),
+            _ => {}
+        }
+        write("scratch.txt", "untracked local file\n");
+        let expected_local = std::fs::read_to_string(repo.join("main.txt")).unwrap();
+        let mut payload = json!({"action":"pull", "cwd":repo});
+        if scenario != "restore-conflict" {
+            payload["remoteName"] = json!("origin");
+        }
+        let reply = call(
+            app_with_agent_dir(&store, &repo, Some(&store)),
+            "POST",
+            "/api/git",
+            Some(&payload.to_string()),
+            &[],
+        )
+        .await;
+        let value = reply.json();
+        if scenario == "unrelated" {
+            assert_eq!(reply.status, StatusCode::OK, "{value}");
+            assert!(value["pullBackup"].is_null());
+            assert_eq!(git(&["rev-parse", "refs/stash"]), previous);
+        } else {
+            let backup = if scenario == "restored" {
+                assert_eq!(reply.status, StatusCode::OK, "{value}");
+                &value["pullBackup"]
+            } else {
+                assert_eq!(reply.status, StatusCode::CONFLICT, "{scenario}: {value}");
+                let recovery = &value["pullRecovery"];
+                assert_eq!(
+                    recovery["stage"],
+                    if scenario == "merge-conflict" {
+                        "pull"
+                    } else {
+                        "restore"
+                    },
+                    "{value}"
+                );
+                &recovery["backup"]
+            };
+            let backup = backup.as_str().unwrap();
+            assert_eq!(git(&["rev-parse", "refs/stash"]), backup);
+            assert_eq!(git(&["rev-parse", "stash@{1}"]), previous);
+            assert_eq!(
+                git(&["show", &format!("{backup}:main.txt")]),
+                expected_local.trim_end()
+            );
+            assert_eq!(git(&["show", &format!("{backup}^2:staged.txt")]), "staged");
+            assert_eq!(
+                git(&["show", &format!("{backup}^3:scratch.txt")]),
+                "untracked local file"
+            );
+        }
+        if scenario == "merge-conflict" {
+            assert_eq!(git(&["rev-parse", "MERGE_HEAD"]), remote_tip);
+            assert_eq!(git(&["rev-parse", "HEAD^"]), baseline);
+        } else {
+            assert_eq!(git(&["rev-parse", "HEAD"]), remote_tip);
+        }
+        if matches!(scenario, "unrelated" | "restored") {
+            assert_eq!(git(&["show", ":staged.txt"]), "staged");
+            assert_eq!(
+                std::fs::read_to_string(repo.join("staged.txt")).unwrap(),
+                "staged then edited\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(repo.join("scratch.txt")).unwrap(),
+                "untracked local file\n"
+            );
+        }
+        if scenario == "restored" {
+            assert_eq!(
+                std::fs::read_to_string(repo.join("main.txt")).unwrap(),
+                initial
+                    .replace("line 0\n", "remote\n")
+                    .replace("line 22", "local edit")
+            );
+        }
+        if scenario == "untracked-collision" {
+            assert_eq!(
+                std::fs::read_to_string(repo.join("scratch.txt")).unwrap(),
+                "remote file\n"
+            );
+        }
+    }
+}
+
 /// 操作区首屏直接显示当前改动；手动刷新才读取远程上的新提交。
 #[tokio::test]
 async fn git_panel_local_only_skips_fetch_without_changing_summary() {
@@ -4098,6 +4253,221 @@ async fn git_push_preview_pins_the_destination_and_commit() {
     assert_eq!(new_branch["hasTrackingRef"], false);
     assert_eq!(new_branch["commits"][0]["hash"], new_tip);
     std::fs::remove_dir_all(sandbox).unwrap();
+}
+
+/// 推送自动合并冲突时保留工作区；未检出的分支不能在当前工作树合并。
+#[tokio::test]
+async fn git_push_requires_merging_unseen_remote_commits_before_retrying() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let base = sandbox.path();
+    let repo = base.join("repo");
+    let remote = base.join("remote.git");
+    let store = base.join("store");
+    for path in [&repo, &remote, &store] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let git = |args: &[&str]| history_fixture_git(base, &repo, args);
+    let remote_git = |args: &[&str]| history_fixture_git(base, &remote, args);
+    remote_git(&["init", "--bare", "-qb", "main"]);
+    git(&["init", "-qb", "main"]);
+    git(&["config", "user.name", "测试作者"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "commit.gpgSign", "false"]);
+    git(&["config", "pull.ff", "true"]);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    let file = repo.join("shared.txt");
+    std::fs::write(&file, "base\n").unwrap();
+    git(&["add", "shared.txt"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["push", "-qu", "origin", "main"]);
+    let initial = git(&["rev-parse", "HEAD"]);
+    let writer = base.join("writer");
+    history_fixture_git(
+        base,
+        base,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            writer.to_str().unwrap(),
+        ],
+    );
+    let write_git = |args: &[&str]| history_fixture_git(base, &writer, args);
+    std::fs::write(writer.join("shared.txt"), "remote\n").unwrap();
+    write_git(&["commit", "-qam", "remote edit"]);
+    let remote_tip = write_git(&["rev-parse", "HEAD"]);
+    std::fs::write(&file, "local\n").unwrap();
+    git(&["commit", "-qam", "local edit"]);
+    let local_tip = git(&["rev-parse", "HEAD"]);
+    let router = app_with_agent_dir(&store, &repo, Some(&store));
+    let cwd = url_encode(&repo.to_string_lossy());
+    let preview_url = format!("/api/git/push-preview?cwd={cwd}&remoteName=origin");
+    let post = |action: &str, options: Value| {
+        let mut payload = json!({"action": action, "cwd": repo, "remoteName": "origin"});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let router = router.clone();
+        async move { call(router, "POST", "/api/git", Some(&payload.to_string()), &[]).await }
+    };
+    let preview = get(router.clone(), &preview_url).await.json();
+    let sidebar_preview = get(router.clone(), &format!("/api/git/push-preview?cwd={cwd}"))
+        .await
+        .json();
+    git(&["branch", "--track", "topic", "origin/main"]);
+    git(&["branch", "-f", "topic", &local_tip]);
+    // 另一份克隆在预览后推送；本地尚未获取远程提交对象。
+    write_git(&["push", "-q", "origin", "main"]);
+    let unchecked = post("push_branch", json!({"branch": "topic"})).await;
+    assert_eq!(
+        unchecked.status,
+        StatusCode::CONFLICT,
+        "{}",
+        unchecked.text()
+    );
+    assert_eq!(unchecked.json()["code"], "push_needs_pull");
+    let conflict = post("push", json!({"previewToken": preview["token"]})).await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT, "{}", conflict.text());
+    assert_eq!(conflict.json()["code"], "push_merge_conflict");
+    assert_eq!(git(&["rev-parse", "MERGE_HEAD"]), remote_tip);
+    assert_eq!(post("abort", json!({})).await.status, StatusCode::OK);
+    let sidebar_body =
+        json!({"action": "push", "cwd": repo, "previewToken": sidebar_preview["token"]});
+    let sidebar = call(
+        router.clone(),
+        "POST",
+        "/api/git",
+        Some(&sidebar_body.to_string()),
+        &[],
+    )
+    .await;
+    assert_eq!(sidebar.status, StatusCode::CONFLICT, "{}", sidebar.text());
+    assert_eq!(sidebar.json()["code"], "push_merge_conflict");
+    assert_eq!(git(&["rev-parse", "origin/main"]), initial);
+    assert_eq!(git(&["rev-parse", "HEAD"]), local_tip);
+    assert_eq!(remote_git(&["rev-parse", "main"]), remote_tip);
+    assert_eq!(git(&["rev-parse", "MERGE_HEAD"]), remote_tip);
+    let merge_preview = get(router.clone(), &preview_url).await.json();
+    let premature = post("push", json!({"previewToken": merge_preview["token"]})).await;
+    assert_eq!(
+        premature.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        premature.text()
+    );
+    assert_eq!(remote_git(&["rev-parse", "main"]), remote_tip);
+    std::fs::write(&file, "resolved\n").unwrap();
+    git(&["add", "shared.txt"]);
+    let continued = post("continue", json!({})).await;
+    assert_eq!(continued.status, StatusCode::OK, "{}", continued.text());
+    assert_eq!(remote_git(&["rev-parse", "main"]), remote_tip);
+    let refreshed = get(router.clone(), &preview_url).await.json();
+    let pushed = post("push", json!({"previewToken": refreshed["token"]})).await;
+    assert_eq!(pushed.status, StatusCode::OK, "{}", pushed.text());
+    assert_eq!(
+        remote_git(&["rev-parse", "main"]),
+        git(&["rev-parse", "HEAD"])
+    );
+}
+
+/// 自动同步读取实际推送地址；干净合并和仅快进都在同一次确认中完成。
+#[tokio::test]
+async fn git_push_merges_from_push_url_and_pushes_without_a_second_confirmation() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let base = sandbox.path();
+    let repo = base.join("repo");
+    let source = base.join("fetch.git");
+    let destination = base.join("publish.git");
+    let store = base.join("store");
+    for path in [&repo, &source, &destination, &store] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let git = |args: &[&str]| history_fixture_git(base, &repo, args);
+    let publish_git = |args: &[&str]| history_fixture_git(base, &destination, args);
+    for path in [&source, &destination] {
+        history_fixture_git(base, path, &["init", "--bare", "-qb", "main"]);
+    }
+    git(&["init", "-qb", "main"]);
+    git(&["config", "user.name", "测试作者"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "commit.gpgSign", "false"]);
+    let file = repo.join("shared.txt");
+    std::fs::write(&file, "base\n").unwrap();
+    git(&["add", "shared.txt"]);
+    git(&["commit", "-qm", "base"]);
+    let initial = git(&["rev-parse", "HEAD"]);
+    git(&["remote", "add", "origin", source.to_str().unwrap()]);
+    git(&["push", "-qu", "origin", "main"]);
+    git(&["push", "-q", destination.to_str().unwrap(), "main"]);
+    git(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        destination.to_str().unwrap(),
+    ]);
+    let writer = base.join("writer");
+    git(&[
+        "clone",
+        "-q",
+        destination.to_str().unwrap(),
+        writer.to_str().unwrap(),
+    ]);
+    let write_git = |args: &[&str]| history_fixture_git(base, &writer, args);
+    std::fs::write(writer.join("shared.txt"), "published\n").unwrap();
+    write_git(&["commit", "-qam", "published update"]);
+    write_git(&["push", "-q", "origin", "main"]);
+    let remote_tip = write_git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("local.txt"), "local\n").unwrap();
+    git(&["add", "local.txt"]);
+    git(&["commit", "-qm", "local edit"]);
+    let local_tip = git(&["rev-parse", "HEAD"]);
+    let router = app_with_agent_dir(&store, &repo, Some(&store));
+    let cwd = url_encode(&repo.to_string_lossy());
+    let url = format!("/api/git/push-preview?cwd={cwd}&remoteName=origin");
+    let push = |preview: Value| {
+        let payload = json!({"action": "push", "cwd": repo, "remoteName": "origin", "previewToken": preview["token"]});
+        let router = router.clone();
+        async move { call(router, "POST", "/api/git", Some(&payload.to_string()), &[]).await }
+    };
+    let preview = get(router.clone(), &url).await.json();
+    assert_eq!(preview["usesPanelCredential"], false);
+    std::fs::write(&file, "uncommitted\n").unwrap();
+    let blocked = push(preview.clone()).await;
+    assert_eq!(blocked.status, StatusCode::CONFLICT, "{}", blocked.text());
+    assert_eq!(blocked.json()["code"], "push_merge_blocked");
+    assert_eq!(git(&["rev-parse", "HEAD"]), local_tip);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "uncommitted\n");
+    assert_eq!(publish_git(&["rev-parse", "main"]), remote_tip);
+    std::fs::write(&file, "base\n").unwrap();
+    let pushed = push(preview).await;
+    assert_eq!(pushed.status, StatusCode::OK, "{}", pushed.text());
+    let merged = git(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&["rev-list", "--parents", "-1", "HEAD"]),
+        format!("{merged} {local_tip} {remote_tip}")
+    );
+    assert_eq!(publish_git(&["rev-parse", "main"]), merged);
+    assert_eq!(
+        history_fixture_git(base, &source, &["rev-parse", "main"]),
+        initial
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "published\n");
+    write_git(&["pull", "-q", "--ff-only"]);
+    write_git(&["commit", "--allow-empty", "-qm", "one more remote commit"]);
+    write_git(&["push", "-q", "origin", "main"]);
+    let tip = write_git(&["rev-parse", "HEAD"]);
+    let fast_forward = push(get(router.clone(), &url).await.json()).await;
+    assert_eq!(
+        fast_forward.status,
+        StatusCode::OK,
+        "{}",
+        fast_forward.text()
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(git(&["rev-parse", "HEAD^"],), merged);
+    assert_eq!(publish_git(&["rev-parse", "main"]), tip);
 }
 
 /// 「远程」选择器维护本地配置，并将获取、拉取、推送和标签操作指向选中的地址。

@@ -1,4 +1,4 @@
-//! macOS 的默认编辑菜单消费 ⌘Z，再发送原生 `undo:`；Monaco 的历史不在原生撤销栈里。
+//! macOS 的默认编辑菜单会先消费快捷键，但 Monaco 的选区和撤销栈不在原生输入层。
 
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::NSApplication;
@@ -7,6 +7,7 @@ use tauri::{AppHandle, Manager, Wry};
 
 const UNDO_ID: &str = "toiler.edit.undo";
 const REDO_ID: &str = "toiler.edit.redo";
+const SELECT_ALL_ID: &str = "toiler.edit.select-all";
 
 pub fn build(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
@@ -17,12 +18,15 @@ pub fn build(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         if edit.text()? != "Edit" {
             continue;
         }
-        // 仅换掉默认 Edit 的撤销和重做，保留原生剪切、复制、粘贴等菜单项。
+        // 保留默认 Edit 中间的分隔线、剪切、复制和粘贴；全选在默认菜单的末项。
         let undo = MenuItem::with_id(app, UNDO_ID, "Undo", true, Some("Cmd+Z"))?;
         let redo = MenuItem::with_id(app, REDO_ID, "Redo", true, Some("Cmd+Shift+Z"))?;
+        let select_all = MenuItem::with_id(app, SELECT_ALL_ID, "Select All", true, Some("Cmd+A"))?;
+        edit.remove_at(6)?;
         edit.remove_at(1)?;
         edit.remove_at(0)?;
         edit.insert_items(&[&undo, &redo], 0)?;
+        edit.append(&select_all)?;
         return Ok(menu);
     }
     tracing::warn!("默认菜单未找到 Edit，保留原生编辑菜单");
@@ -30,17 +34,18 @@ pub fn build(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
 }
 
 pub fn handle(app: &AppHandle<Wry>, event: MenuEvent) {
-    let action = match event.id().as_ref() {
-        UNDO_ID => "undo",
-        REDO_ID => "redo",
+    let (event_name, action) = match event.id().as_ref() {
+        UNDO_ID => ("toiler:editor-history", "undo"),
+        REDO_ID => ("toiler:editor-history", "redo"),
+        SELECT_ALL_ID => ("toiler:editor-select-all", "select-all"),
         _ => return,
     };
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    // 只有 Monaco 接管时才跳过原生响应链；普通输入框继续走 AppKit 的撤销栈。
+    // 只有 Monaco 接管时才跳过原生响应链；普通输入框继续交给 AppKit。
     let script = format!(
-        "window.dispatchEvent(new CustomEvent('toiler:editor-history', \
+        "window.dispatchEvent(new CustomEvent('{event_name}', \
          {{ cancelable: true, detail: '{action}' }}));"
     );
     let target = window.clone();
@@ -57,10 +62,11 @@ pub fn handle(app: &AppHandle<Wry>, event: MenuEvent) {
 
 fn window_fallback(window: tauri::WebviewWindow<Wry>, action: &str) -> tauri::Result<()> {
     let target = window.clone();
-    let selector = if action == "undo" {
-        sel!(undo:)
-    } else {
-        sel!(redo:)
+    let selector = match action {
+        "undo" => sel!(undo:),
+        "redo" => sel!(redo:),
+        "select-all" => sel!(selectAll:),
+        _ => return Ok(()),
     };
     window.run_on_main_thread(move || {
         if !target.is_focused().unwrap_or(false) {

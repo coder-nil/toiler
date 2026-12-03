@@ -14,6 +14,12 @@ export interface ApiJsonOptions {
   hint?: string;
 }
 
+export class ApiJsonError extends Error {
+  constructor(message: string, public readonly body: unknown) {
+    super(message);
+  }
+}
+
 const BODY_PREVIEW_CHARS = 200;
 
 function bodyPreview(text: string): string {
@@ -53,7 +59,7 @@ export async function readApiJson<T>(response: Response, options: ApiJsonOptions
 
   const error = (data as { error?: unknown } | null)?.error;
   if (!response.ok || (typeof error === "string" && error)) {
-    throw new Error(typeof error === "string" && error ? error : `HTTP ${response.status}`);
+    throw new ApiJsonError(typeof error === "string" && error ? error : `HTTP ${response.status}`, data);
   }
   return data as T;
 }

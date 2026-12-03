@@ -162,8 +162,8 @@ test("推送预览的分支只读，提交选择驱动右侧文件和详情", as
 });
 
 test("Git 操作区的拉取入口统一在没有已存 HTTPS 或 SSH 凭据时弹出确认框", () => {
-  assert.equal([...panel.matchAll(/action="pull" busy=\{busy\}[^\n]*onClick=\{requestPull\}/g)].length, 2);
-  assert.match(panel, /if \(!hasSavedCredential && \(kind === "https" \|\| kind === "ssh"\)\) \{\s*setPullPrompt\(\{ cwd, remote, kind, rebase: pullRebase \}\);\s*return;\s*\}\s*pull\(pullRebase\);/);
+  assert.equal([...panel.matchAll(/action="pull" busy=\{busy\}[^\n]*onClick=\{\(\) => requestPull\(\)\}/g)].length, 2);
+  assert.match(panel, /if \(!hasSavedCredential && \(kind === "https" \|\| kind === "ssh"\)\) \{\s*setPullPrompt\(\{ cwd, remote, kind, rebase \}\);\s*return;\s*\}\s*pull\(rebase\);/);
 });
 
 test("取消凭据确认不拉取，确认保留原拉取模式，留空不会发送凭据", () => {
@@ -178,11 +178,37 @@ test("取消凭据确认不拉取，确认保留原拉取模式，留空不会�
   assert.match(panel, /onCancel=\{\(event\) => \{ event\.preventDefault\(\); onCancel\(\); \}\}/);
 });
 
-test("两种提交共用上游检查，确认提交成功后才清空说明或打开推送预览", () => {
+test("自动拉取恢复成功后说明备份仍在，失败时按阶段弹出恢复指引", () => {
+  assert.match(panel, /action === "pull" && data\.pullBackup/);
+  assert.match(panel, /reason instanceof ApiJsonError[\s\S]*?\.pullRecovery/);
+  assert.match(panel, /setPullFailure\(\{ \.\.\.recovery, cwd, detail \}\)/);
+  assert.match(panel, /pullRecoveryDialog\.current\?\.showModal\(\)/);
+  assert.match(panel, /pullFailure\.stage === "restore" \? "git stash show --include-untracked -p" : "git stash apply --index"/);
+  assert.match(panel, /openConflict\(pullConflictPath\)/);
+});
+
+test("两种提交先写本地，不使用远程凭据，提交成功后才清空说明或打开推送预览", () => {
   assert.match(panel, /const firstAction = action === "commit_and_push" \? "commit" : action/);
-  assert.match(panel, /credentialRemote: summary\?\.remote/);
+  assert.doesNotMatch(panel, /gitAction === "commit"|git\.checkingBeforeCommit/);
   assert.match(panel, /const data = await request\(firstAction, extra\);\s*if \(firstAction === "commit"\) setMessage\(""\);[\s\S]*?setSummary\(data\);\s*if \(action === "commit_and_push" && data\.remoteName\) setPushPrompt/);
   assert.match(panel, /const canCommit = [^\n]+conflictCount === 0 && !summary\?\.operation/);
+});
+
+test("确认推送会自动同步，出现冲突后只提供人工解决入口", async () => {
+  const dialog = await read("components/GitPushDialog.tsx");
+  assert.match(panel, /code === "push_merge_conflict"[\s\S]*?current\?\.mergeConflicts\?\.\[0\]/);
+  assert.match(panel, /onResolveConflict=\{\(path\) => \{ setPushPrompt\(null\); if \(path\) openConflict\(path\);/);
+  assert.match(dialog, /if \(!preview \|\| pushing/);
+  assert.match(dialog, /gitPush.syncOnConfirm/);
+  assert.match(dialog, /onResolveConflict\(conflict.path\)/);
+});
+
+test("侧边栏当前分支推送也使用预览令牌，自动合并冲突时可打开 Git 工作区", () => {
+  const handler = sidebar.split("const handleBranchGitAction =")[1]?.split("const handleDeleteBranch =")[0] ?? "";
+  assert.match(handler, /if \(action === "push"\)[\s\S]*?\/api\/git\/push-preview\?\$\{query\}[\s\S]*?body\.previewToken = preview\.token/);
+  assert.match(handler, /action === "push_branch"\) \{\s*body\.branch = branch;/);
+  assert.match(handler, /code === "push_merge_conflict"[\s\S]*?setPushBlocked/);
+  assert.match(sidebar, /<SidebarPushBlockedDialog[\s\S]*?openRepositoryGitPanel\(pushBlocked\.cwd\)/);
 });
 
 test("侧栏和 Git 历史按完整引用删除分支，不连带移除工作树", async () => {
