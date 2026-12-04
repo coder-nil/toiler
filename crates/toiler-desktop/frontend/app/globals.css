@@ -1718,6 +1718,8 @@ pre, code {
 .markdown-body table {
   border-collapse: separate;
   border-spacing: 0;
+  /* 先按内容确定列宽，再由外层滚动，避免窄面板把多列表格挤成竖排。 */
+  width: max-content;
   min-width: 100%;
   /* 单元格圆角处露出来的底色，与外壳同色 */
   background: var(--bg-panel);
@@ -1725,6 +1727,10 @@ pre, code {
   line-height: 1.6;
 }
 .markdown-body th, .markdown-body td {
+  /* 长段落和路径可以在列内换行，不让单个单元格撑出过长的滚动距离。 */
+  max-width: 24em;
+  overflow-wrap: anywhere;
+  word-break: normal;
   border: 0;
   /* 行间线只用 40% 的 border 色：它只是分栏参考，不是控件边框。 */
   border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
