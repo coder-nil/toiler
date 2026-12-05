@@ -307,9 +307,8 @@ impl PromptInputs {
 
     /// `<project_context>`：有 `read` 时压成路径列表，否则内联全文。
     ///
-    /// 压缩的收益是「模型没读的那几轮」省下整份 AGENTS.md；代价是压缩
-    /// （compaction）丢掉更早的历史后，摘要会消失而内联版永远在 —— 所以摘要
-    /// 正文明确要求模型「上下文被压缩过就重新读取」。
+    /// 路径模式只要求在会话首轮读取，之后复用首轮结果，不因上下文压缩自动重读。
+    /// 若压缩丢失了后续操作所需的约定，应说明缺失，不凭猜测继续。
     fn project_context_section(&self, locale: Locale) -> Option<String> {
         if self.context_files.is_empty() {
             return None;
@@ -337,8 +336,9 @@ impl PromptInputs {
                  本项目专属的说明与行为准则没有内联在这里，它们存放在以下文件：\n\n\
                  {list}\n\n\
                  这些文件里是本项目的强制约定（验证命令、禁止操作、架构约束），不是可选的背景资料。\n\
-                 在开始任何代码修改或命令执行之前，先用 read 工具完整读取；如果上下文被压缩过，\n\
-                 或者你发现自己的做法与约定可能冲突，重新读取对应文件再继续。"
+                 仅在本会话的第一轮用 read 工具完整读取上述文件，先读取再回复或执行操作。\n\
+                 后续轮次沿用首轮读取的约定，不要主动重读，即使对话上下文已被压缩。\n\
+                 如果缺少本轮操作所需的约定，说明缺失，不要猜测或执行依赖这些约定的操作。"
             )
         } else {
             format!(
@@ -347,9 +347,13 @@ impl PromptInputs {
                  This project's specific instructions and guidelines are not inlined here. They live in:\n\n\
                  {list}\n\n\
                  Those files carry binding conventions for this project (verification commands, forbidden\n\
-                 operations, architecture constraints), not optional background. Read them in full with the\n\
-                 read tool before changing code or running commands; re-read the relevant file if the\n\
-                 conversation was compacted or your approach may conflict with the conventions."
+                 operations, architecture constraints), not optional background.\n\
+                 Read the files listed above in full with the read tool only on the first turn of this\n\
+                 conversation, before replying or taking any action.\n\
+                 On later turns, follow the conventions read on the first turn. Do not proactively\n\
+                 reread the files, even if the conversation was compacted.\n\
+                 If conventions needed for an action are no longer available, explain what is missing.\n\
+                 Do not guess or take actions that depend on those conventions."
             )
         }
     }
@@ -723,6 +727,26 @@ mod tests {
             without_read.contains("不要用 cat"),
             "没有 read 时必须内联全文"
         );
+    }
+
+    #[test]
+    fn digested_context_instructs_agents_to_read_only_on_the_first_turn() {
+        let prompt_inputs = inputs(
+            standard_tools(),
+            vec![ContextFile {
+                path: PathBuf::from("/tmp/demo/AGENTS.md"),
+                content: "# 项目约定".to_string(),
+            }],
+        );
+        let zh = prompt_inputs.compose(Locale::ZhCn);
+        assert!(zh.contains("仅在本会话的第一轮用 read 工具完整读取"));
+        assert!(zh.contains("后续轮次沿用首轮读取的约定，不要主动重读"));
+        assert!(zh.contains("即使对话上下文已被压缩"));
+
+        let en = prompt_inputs.compose(Locale::En);
+        assert!(en.contains("only on the first turn of this"));
+        assert!(en.contains("On later turns, follow the conventions read on the first turn"));
+        assert!(en.contains("reread the files, even if the conversation was compacted"));
     }
 
     #[test]
