@@ -31,12 +31,20 @@ test("表格外框独立裁剪四角，避免 WebKit 滚动层覆盖圆角", () 
   assert.equal(frame["overflow-y"], undefined);
 });
 
-test("宽表格仍在内部横向滚动且不改动单元格排版", () => {
+test("表格按内容展开，超出容器时在内部横向滚动", () => {
   const scroll = declarations(".markdown-table-scroll");
   assert.equal(scroll["overflow-x"], "auto");
   assert.equal(scroll["overflow-y"], "hidden");
   const table = declarations(".markdown-body table");
+  assert.equal(table.width, "max-content");
   assert.equal(table["min-width"], "100%");
   assert.equal(table["border-collapse"], "separate");
   assert.equal(table["border-spacing"], "0");
+});
+
+test("长单元格保留换行，不让单列无限撑宽表格", () => {
+  const cell = declarations(".markdown-body th, .markdown-body td");
+  assert.equal(cell["max-width"], "24em");
+  assert.equal(cell["overflow-wrap"], "anywhere");
+  assert.equal(cell["word-break"], "normal");
 });
