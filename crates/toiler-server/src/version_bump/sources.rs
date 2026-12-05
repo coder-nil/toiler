@@ -198,6 +198,83 @@ fn cargo_lock(root: &Path, name: &str, current: &str, new: &str) -> Result<Optio
     Ok(Some(edit(root, CARGO_LOCK, doc.to_string())))
 }
 
+fn changelog_edit(root: &Path, new: &str, block: &str) -> Result<Option<PlannedEdit>> {
+    // 从目录项取实际拼写，避免在大小写不敏感的文件系统上重复匹配同一文件。
+    let listing =
+        std::fs::read_dir(root).map_err(|e| BumpError(format!("无法查找项目变更记录：{e}")))?;
+    let mut names = Vec::new();
+    for entry in listing {
+        let name = entry
+            .map_err(|e| BumpError(format!("无法读取仓库目录项：{e}")))?
+            .file_name();
+        if let Some(name) = name
+            .to_str()
+            .filter(|n| n.eq_ignore_ascii_case(CHANGELOG_MD))
+        {
+            names.push(name.to_owned());
+        }
+    }
+    let rel = match names.as_slice() {
+        [] => return Ok(None),
+        [name] => name,
+        _ => return fail("仓库根目录有多个同名的 Markdown 变更记录，无法确定要更新哪一个"),
+    };
+    let text = read_optional(root, rel)?
+        .ok_or_else(|| BumpError(format!("变更记录 {rel} 已不存在，请重新预览")))?;
+    let mut first = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(title) = line.strip_prefix("## ") {
+            let title = title.trim_start();
+            let bracketed = title.starts_with('[');
+            let version = if bracketed {
+                title[1..].split_once(']').map(|(version, _)| version)
+            } else {
+                title.split_whitespace().next()
+            };
+            if let Some((raw, version)) =
+                version.and_then(|raw| Semver::parse(raw).ok().map(|v| (raw, v)))
+            {
+                if version.render() == new {
+                    return fail(format!("{rel} 已包含版本 {new} 的变更记录，未修改任何文件"));
+                }
+                first.get_or_insert((offset, bracketed, raw.starts_with('v')));
+            }
+        }
+        offset += line.len();
+    }
+    // 插在首个已有版本前，保留简介及 Unreleased；无版本标题时保留全文并在文末新增。
+    let (anchor, bracketed, prefixed) = first.unwrap_or((text.len(), true, false));
+    let prefix = if prefixed { "v" } else { "" };
+    let heading = if bracketed {
+        format!("[{prefix}{new}]")
+    } else {
+        format!("{prefix}{new}")
+    };
+    let block = block.replacen(&format!("## [{new}]"), &format!("## {heading}"), 1);
+    let newline = if text
+        .lines()
+        .next()
+        .is_some_and(|first| text[first.len()..].starts_with("\r\n"))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut content = text[..anchor].to_owned();
+    if first.is_none() && !content.is_empty() {
+        if !content.ends_with(newline) {
+            content.push_str(newline);
+        }
+        if !content.ends_with(&format!("{newline}{newline}")) {
+            content.push_str(newline);
+        }
+    }
+    content.push_str(&block.replace('\n', newline));
+    content.push_str(&text[anchor..]);
+    Ok(Some(edit(root, rel, content)))
+}
+
 pub(super) fn plan(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Result<Plan> {
     let mut sources = Vec::new();
     for rel in [
@@ -287,5 +364,6 @@ pub(super) fn plan(root: &Path, level: Level, commits: &[ReleaseCommit]) -> Resu
     edits.insert(0, edit(root, source.rel, content));
     let sections = release_sections(commits, format!("项目版本号升级至 `{new}`。"));
     let block = changelog_block(&new, &today_local(), &sections);
+    edits.extend(changelog_edit(root, &new, &block)?);
     Ok(build_plan(current, new, edits, sections, block))
 }

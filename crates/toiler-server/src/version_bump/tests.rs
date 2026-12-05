@@ -284,17 +284,33 @@ fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 #[test]
-fn npm_preview_and_confirm_change_only_root_package_versions() {
+fn npm_preview_and_confirm_include_existing_changelog() {
     let manifest = "{\r\n  \"dependencies\": {\"version\": \"1.2.3\"},\r\n  \"version\": \"1.2.3\", \"name\": \"demo\"\r\n}\r\n";
     let lock = r#"{"version":"1.2.3","packages":{"":{"version":"1.2.3"},"node_modules/version":{"version":"1.2.3"}}}"#;
-    let root = project(&[("package.json", manifest), ("package-lock.json", lock)]);
+    let changelog =
+        "# 更新记录\r\n\r\n## [Unreleased]\r\n\r\n## [v1.2.3] - 2025-01-01\r\n\r\n- 旧版本记录\r\n";
+    let root = project(&[
+        ("package.json", manifest),
+        ("package-lock.json", lock),
+        ("Changelog.md", changelog),
+    ]);
     let root = root.path();
     git(root, &["init"]).unwrap();
     git(root, &["config", "user.name", "Toiler Test"]).unwrap();
     git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
     git(root, &["config", "core.autocrlf", "false"]).unwrap();
     git(root, &["config", "core.hooksPath", ".git/no-hooks"]).unwrap();
-    git(root, &["add", "--", "package.json", "package-lock.json"]).unwrap();
+    git(
+        root,
+        &[
+            "add",
+            "--",
+            "package.json",
+            "package-lock.json",
+            "Changelog.md",
+        ],
+    )
+    .unwrap();
     git(
         root,
         &[
@@ -316,10 +332,16 @@ fn npm_preview_and_confirm_change_only_root_package_versions() {
     let preview = upgrade(root, &req).unwrap();
     assert_eq!(
         preview["files"],
-        json!(["package.json", "package-lock.json"])
+        json!(["package.json", "package-lock.json", "Changelog.md"])
     );
     assert_eq!(preview["current"], "1.2.3");
     assert_eq!(preview["version"], "1.2.4");
+    let notes = preview["output"].as_str().unwrap();
+    assert!(notes.contains("feat: 初始提交"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("Changelog.md")).unwrap(),
+        changelog
+    );
     assert_eq!(
         std::fs::read_to_string(root.join("package.json")).unwrap(),
         manifest
@@ -347,7 +369,42 @@ fn npm_preview_and_confirm_change_only_root_package_versions() {
         std::fs::read_to_string(root.join("package-lock.json")).unwrap(),
         lock.replacen("1.2.3", "1.2.4", 2)
     );
+    let block = notes
+        .replacen("## [1.2.4]", "## [v1.2.4]", 1)
+        .replace('\n', "\r\n");
+    let expected = changelog.replacen("## [v1.2.3]", &format!("{block}## [v1.2.3]"), 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("Changelog.md")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        git(root, &["show", "refs/tags/v1.2.4:Changelog.md"]).unwrap(),
+        expected.trim_end()
+    );
     assert!(git(root, &["status", "--porcelain"]).unwrap().is_empty());
+}
+
+#[test]
+fn changelog_without_release_headings_keeps_existing_text() {
+    let root = project(&[
+        ("VERSION", "1.2.3\n"),
+        (CHANGELOG_MD, "# 变更记录\n\n旧记录"),
+    ]);
+    let result = plan(root.path(), Level::Patch, &[]).unwrap();
+    assert_eq!(result.files, ["VERSION", CHANGELOG_MD]);
+    assert_eq!(
+        result.edits[1].content,
+        format!("# 变更记录\n\n旧记录\n\n{}", result.changelog_md)
+    );
+}
+
+#[test]
+fn changelog_with_target_version_stops_upgrade() {
+    for heading in ["## [1.2.4] - 2025-01-01", "## v1.2.4 (2025-01-01)"] {
+        let root = project(&[("VERSION", "1.2.3\n"), (CHANGELOG_MD, heading)]);
+        let error = plan(root.path(), Level::Patch, &[]).unwrap_err().0;
+        assert!(error.contains("已包含版本 1.2.4"), "{error}");
+    }
 }
 
 #[test]
