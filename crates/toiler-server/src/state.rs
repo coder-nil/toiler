@@ -53,6 +53,7 @@ pub struct Inner {
     pub apisets_refreshing: std::sync::atomic::AtomicBool,
     /// 手动刷新串行化；重复请求明确返回忙碌，不让旧请求覆盖较新的目录。
     pub models_refresh_gate: tokio::sync::Mutex<()>,
+    pub(crate) version_plans: crate::version_bump::model::Plans,
 }
 
 /// 服务绑定的地址；`port == 0` 表示还没绑定。
@@ -104,6 +105,7 @@ impl AppState {
                 summary_relay: Arc::new(crate::reasoning_summary::SummaryRelay::default()),
                 apisets_refreshing: std::sync::atomic::AtomicBool::new(false),
                 models_refresh_gate: tokio::sync::Mutex::new(()),
+                version_plans: Default::default(),
             }),
         }
     }

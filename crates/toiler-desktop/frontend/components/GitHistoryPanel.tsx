@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ChevronRight, FileText, GitBranch, GitCommitHorizontal, GitMerge, History, MoreHorizontal, RefreshCw, Search, Star, Tag } from "lucide-react";
 import type { GitDiffSelection } from "@/lib/git-workspace";
+import { useGitResource, requestGitResource } from "@/hooks/useGitResource";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { readApiJson } from "@/lib/api-json";
@@ -25,28 +26,8 @@ function url(endpoint: string, cwd: string, params: Record<string, string> = {})
   return `/api/git/${endpoint}?${new URLSearchParams({ cwd, ...params })}`;
 }
 
-async function request<T>(uri: string, signal: AbortSignal) {
-  return readApiJson<T>(await fetch(uri, { signal, cache: "no-store" }));
-}
-
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
-}
-
-function useResource<T>(uri: string | null) {
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ uri: string; attempt: number; data?: T; error?: string }>();
-  useEffect(() => {
-    if (!uri) return;
-    const controller = new AbortController();
-    void request<T>(uri, controller.signal).then(
-      (data) => { if (!controller.signal.aborted) setResult({ uri, attempt, data }); },
-      (error: unknown) => { if (!controller.signal.aborted) setResult({ uri, attempt, error: errorMessage(error) }); },
-    );
-    return () => controller.abort();
-  }, [uri, attempt]);
-  const current = uri === result?.uri && attempt === result.attempt ? result : undefined;
-  return { data: current?.data, error: current?.error, retry: () => setAttempt((value) => value + 1) };
 }
 
 function LoadState({ error, retry }: { error?: string; retry: () => void }) {
@@ -126,7 +107,7 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const version = `${refreshKey}:${reload}`;
-  const resource = useResource<GitHistoryRefs>(url("refs", cwd, { reload: version }));
+  const resource = useGitResource<GitHistoryRefs>(url("refs", cwd), version);
   const { data } = resource;
   const [favoriteUpdate, setFavoriteUpdate] = useState<{ base: GitHistoryRefs; names: ReadonlySet<string> }>();
   const [favoritePending, setFavoritePending] = useState(false);
@@ -305,6 +286,7 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
           {t(`gitHistory.${name}`)}
         </button>)}
       </nav>
+      {data && resource.error && <LoadState error={resource.error} retry={resource.retry} />}
       <div ref={refsResizer.panelRef} className={styles.columns}>
         {!data && !resource.error && <>
           {/* 首屏就把三栏骨架立起来:分支栏、提交列表、提交详情各就各位,数据到达后
@@ -378,7 +360,7 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
           </section>
           <div {...refsResizer.separatorProps} aria-controls={refsId} className={styles.refsDivider}
             data-resizing={refsResizer.isResizing} title={t("layout.resizeHint")} />
-          <CommitHistory key={`${version}:${selectedRef}:${searchKey}`} cwd={cwd} reference={selectedRef} params={params} filtered={filtered} refs={data.refs} onOpenDetails={() => showPane("details")} onSelectFile={onSelectFile} selectedFile={selectedFile} onCommitMenu={openMenu} />
+          <CommitHistory key={`${cwd}:${selectedRef}:${searchKey}`} cwd={cwd} reference={selectedRef} params={params} filtered={filtered} refs={data.refs} version={version} onOpenDetails={() => showPane("details")} onSelectFile={onSelectFile} selectedFile={selectedFile} onCommitMenu={openMenu} />
         </>}
       </div>
       {menu && <CommitActionMenu anchor={menu} canWrite={canWrite} onClose={closeMenu}
@@ -391,17 +373,24 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
   );
 }
 
-function CommitHistory({ cwd, reference, params, filtered, refs, onOpenDetails, onSelectFile, selectedFile, onCommitMenu }: { cwd: string; reference: string; params: Record<string, string>; filtered: boolean; refs: GitHistoryRef[]; onOpenDetails: () => void; onSelectFile: (file: GitDiffSelection) => void; selectedFile: GitDiffSelection | null; onCommitMenu: (anchor: CommitActionAnchor) => void }) {
-  const { locale, t } = useI18n();
-  const initial = useResource<GitHistoryPage>(url("history", cwd, { ref: reference, ...params }));
-  const [pages, setPages] = useState<GitHistoryPage[]>([]);
-  const [selection, setSelection] = useState<string | null>(null);
-  const [moreBusy, setMoreBusy] = useState(false);
-  const [moreError, setMoreError] = useState<string>();
-  const continuation = useRef<AbortController | null>(null);
-  useEffect(() => () => continuation.current?.abort(), []);
+type Continuation = { start: string; pages: GitHistoryPage[]; busy: boolean; error?: string };
 
-  const commits = useMemo(() => initial.data ? [initial.data, ...pages].flatMap((page) => page.commits) : [], [initial.data, pages]);
+function CommitHistory({ cwd, reference, params, filtered, refs, version, onOpenDetails, onSelectFile, selectedFile, onCommitMenu }: { cwd: string; reference: string; params: Record<string, string>; filtered: boolean; refs: GitHistoryRef[]; version: string; onOpenDetails: () => void; onSelectFile: (file: GitDiffSelection) => void; selectedFile: GitDiffSelection | null; onCommitMenu: (anchor: CommitActionAnchor) => void }) {
+  const { locale, t } = useI18n();
+  const initial = useGitResource<GitHistoryPage>(url("history", cwd, { ref: reference, ...params }), version);
+  const start = initial.data?.start;
+  const [pages, setPages] = useState<Continuation>();
+  const [selection, setSelection] = useState<string | null>(null);
+  const continuation = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    continuation.current?.abort();
+    continuation.current = null;
+  }, [start]);
+
+  // 起始提交没变，已加载的续页仍然有效；分支移动后不能混用旧快照的分页偏移。
+  if (pages && pages.start !== start) setPages(undefined);
+  const loaded = pages?.start === start ? pages : undefined;
+  const commits = useMemo(() => initial.data ? [initial.data, ...(loaded?.pages ?? [])].flatMap((page) => page.commits) : [], [initial.data, loaded?.pages]);
   // 筛选会跳过祖先，不能把相邻结果误画成连续的提交图。
   const graph = useMemo(() => filtered ? null : layoutGitHistory(commits), [filtered, commits]);
   const decorations = useMemo(() => {
@@ -414,26 +403,24 @@ function CommitHistory({ cwd, reference, params, filtered, refs, onOpenDetails, 
     }
     return byCommit;
   }, [refs]);
-  const selectedHash = selection ?? commits[0]?.hash;
-  const next = (pages.at(-1) ?? initial.data)?.nextOffset;
+  const selectedHash = selection && commits.some((commit) => commit.hash === selection) ? selection : commits[0]?.hash;
+  const next = (loaded?.pages.at(-1) ?? initial.data)?.nextOffset;
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), [locale]);
   const grid = { "--graph-width": `${graph ? graph.width * 13 + 11 : 0}px` } as CSSProperties;
 
   async function loadMore() {
-    const start = initial.data?.start;
     if (!start || next == null || continuation.current) return;
     const controller = new AbortController();
     continuation.current = controller;
-    setMoreBusy(true);
-    setMoreError(undefined);
+    const previous = loaded?.pages ?? [];
+    setPages({ start, pages: previous, busy: true });
     try {
-      const page = await request<GitHistoryPage>(url("history", cwd, { start, offset: String(next), ...params }), controller.signal);
-      if (!controller.signal.aborted) setPages((loaded) => [...loaded, page]);
+      const page = await requestGitResource<GitHistoryPage>(url("history", cwd, { start, offset: String(next), ...params }), controller.signal);
+      if (!controller.signal.aborted) setPages({ start, pages: [...previous, page], busy: false });
     } catch (error) {
-      if (!controller.signal.aborted) setMoreError(errorMessage(error));
+      if (!controller.signal.aborted) setPages({ start, pages: previous, busy: false, error: errorMessage(error) });
     } finally {
-      continuation.current = null;
-      if (!controller.signal.aborted) setMoreBusy(false);
+      if (continuation.current === controller) continuation.current = null;
     }
   }
 
@@ -447,7 +434,7 @@ function CommitHistory({ cwd, reference, params, filtered, refs, onOpenDetails, 
         <div className={`${styles.commitGrid} ${styles.commitHead}`} aria-hidden="true">
           {graph && <span />}<span>{t("gitHistory.hash")}</span><span>{t("gitHistory.subject")}</span><span>{t("gitHistory.author")}</span><span>{t("gitHistory.time")}</span>
         </div>
-        {!initial.data && <LoadState error={initial.error} retry={initial.retry} />}
+        {(!initial.data || initial.error) && <LoadState error={initial.error} retry={initial.retry} />}
         {initial.data && commits.length === 0 && <p className={styles.hint} role="status">{t(filtered ? "gitHistory.noSearchResults" : "gitHistory.noCommits")}</p>}
         <ul className={styles.list}>
           {commits.map((commit, index) => {
@@ -485,15 +472,15 @@ function CommitHistory({ cwd, reference, params, filtered, refs, onOpenDetails, 
             </li>;
           })}
         </ul>
-        {moreError && <p className={styles.hint} role="alert">{moreError}</p>}
+        {loaded?.error && <p className={styles.hint} role="alert">{loaded.error}</p>}
         {next != null && <div className={styles.pageControls}>
-          <button type="button" className={styles.secondaryButton} disabled={moreBusy} onClick={() => void loadMore()}>
-            {t(moreBusy ? "gitHistory.loading" : moreError ? "gitHistory.retry" : "gitHistory.loadMore")}
+          <button type="button" className={styles.secondaryButton} disabled={loaded?.busy} onClick={() => void loadMore()}>
+            {t(loaded?.busy ? "gitHistory.loading" : loaded?.error ? "gitHistory.retry" : "gitHistory.loadMore")}
           </button>
         </div>}
       </div>
     </section>
-    <CommitDetails key={selectedHash ?? "empty"} cwd={cwd} hash={selectedHash} onSelectFile={onSelectFile} selectedFile={selectedFile} />
+    <CommitDetails key={selectedHash ?? "empty"} cwd={cwd} hash={selectedHash} version={version} onSelectFile={onSelectFile} selectedFile={selectedFile} />
   </>;
 }
 
@@ -517,9 +504,9 @@ function CommitGraph({ row, width, merge }: { row: ReturnType<typeof layoutGitHi
   </svg>;
 }
 
-function CommitDetails({ cwd, hash, onSelectFile, selectedFile }: { cwd: string; hash?: string; onSelectFile: (file: GitDiffSelection) => void; selectedFile: GitDiffSelection | null }) {
+function CommitDetails({ cwd, hash, version, onSelectFile, selectedFile }: { cwd: string; hash?: string; version: string; onSelectFile: (file: GitDiffSelection) => void; selectedFile: GitDiffSelection | null }) {
   const { locale, t } = useI18n();
-  const detail = useResource<GitHistoryCommit>(hash ? url("commit", cwd, { hash }) : null);
+  const detail = useGitResource<GitHistoryCommit>(hash ? url("commit", cwd, { hash }) : null, version);
   const commit = detail.data;
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "long" }), [locale]);
   return <section className={`${styles.column} ${styles.details}`} aria-label={t("gitHistory.details")}>
@@ -528,7 +515,7 @@ function CommitDetails({ cwd, hash, onSelectFile, selectedFile }: { cwd: string;
       {commit && <span className={styles.count}>{commit.files.length}</span>}
     </div>
     {!hash && <p className={styles.hint}>{t("gitHistory.selectCommit")}</p>}
-    {hash && !commit && <LoadState error={detail.error} retry={detail.retry} />}
+    {hash && (!commit || detail.error) && <LoadState error={detail.error} retry={detail.retry} />}
     {commit && <>
       <div className={styles.fileScroll}>
         {commit.parents.length > 1 && <p className={styles.mergeHint}><GitMerge size={13} aria-hidden="true" />{t("gitHistory.firstParent")}</p>}

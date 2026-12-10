@@ -24,6 +24,13 @@ test("确认请求携带原始 HEAD、目标版本及规划快照，不能直接
   assert.deepEqual(VERSION_UPGRADE_LEVELS, ["patch", "minor", "major"]);
 });
 
+test("模型模式要显式启用，确认以原预览的模式为准", () => {
+  const preview = { head: "commit", version: "2.0.0", planId: "snapshot", useModel: true };
+  assert.deepEqual(versionUpgradeRequest("major", undefined, true), { level: "major", dryRun: true, useModel: true });
+  assert.equal(versionUpgradeRequest("major", preview, false).useModel, true);
+  assert.equal(versionUpgradeRequest("major", { ...preview, useModel: false }, true).useModel, undefined);
+});
+
 test("升级入口紧随创建标签，且只走 Rust 服务接口，不依赖 Tauri invoke 或 Python", async () => {
   const panel = await readFile(new URL("../components/GitPanel.tsx", import.meta.url), "utf8");
   const bridge = await readFile(new URL("../lib/version-upgrade.ts", import.meta.url), "utf8");
@@ -48,7 +55,7 @@ test("升级文案在中英两种语言中均齐全", async () => {
     for (const key of ["patch", "minor", "major"]) {
       assert.ok(source.includes(`"git.versionUpgrade.${key}"`));
     }
-    for (const key of ["Confirm", "Scope", "Apply", "Done", "DesktopOnly", "Hint"]) {
+    for (const key of ["Confirm", "Scope", "Apply", "Done", "DesktopOnly", "Hint", "UseModel", "ModelScope", "Before", "After", "CommitSummary"]) {
       assert.ok(source.includes(`"git.versionUpgrade${key}"`));
     }
   }

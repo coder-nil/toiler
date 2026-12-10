@@ -328,6 +328,7 @@ fn npm_preview_and_confirm_include_existing_changelog() {
         expected_head: None,
         expected_version: None,
         expected_plan: None,
+        use_model: false,
     };
     let preview = upgrade(root, &req).unwrap();
     assert_eq!(

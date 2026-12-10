@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub(crate) mod model;
 mod sources;
 
 /// 版本号清单（与 `tools/bump-version.py` 的常量一致）。
@@ -863,21 +864,20 @@ pub struct UpgradeRequest {
     pub expected_head: Option<String>,
     pub expected_version: Option<String>,
     pub expected_plan: Option<String>,
+    /// 只有显式选择才会把有限的项目上下文发送给默认模型。
+    #[serde(default)]
+    pub use_model: bool,
 }
 
-/// 执行（或预览）一次版本升级。
-///
-/// `cwd` 是项目里的任意目录，内部会解析到仓库根。调用方必须已经确认这是桌面壳。
-///
-/// 安全顺序与 py 的 `desktop_release` 逐条对齐：
-/// 1. 必须是仓库根（不是子目录）
-/// 2. 必须在本地分支上（`symbolic-ref`）
-/// 3. 不能有进行中的合并/变基/拣选
-/// 4. 工作区必须干净（含未跟踪文件）
-/// 5. 标签不能已存在
-/// 6. **确认时** head/version/planId 三者全等，否则拒绝
-/// 7. 落盘后复查：版本全对齐、只有预期文件变化、HEAD 未变、提交内容未被动过
-pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
+#[derive(PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub root: PathBuf,
+    pub head: String,
+    branch: String,
+}
+
+/// 规则和模型模式共用发布前置检查；模型等待期间不持有仓库锁。
+pub(crate) fn preflight(root: &Path) -> Result<Snapshot> {
     let toplevel = git(root, &["rev-parse", "--show-toplevel"])?;
     let toplevel = PathBuf::from(toplevel);
     let root_real = root
@@ -890,9 +890,8 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
         return fail("版本升级必须在项目仓库根目录执行");
     }
 
-    if git(&toplevel, &["symbolic-ref", "--quiet", "HEAD"]).is_err() {
-        return fail("请先切换到本地分支再升级版本");
-    }
+    let branch = git(&toplevel, &["symbolic-ref", "--quiet", "HEAD"])
+        .map_err(|_| BumpError("请先切换到本地分支再升级版本".into()))?;
 
     let git_dir = PathBuf::from(git(root, &["rev-parse", "--absolute-git-dir"])?);
     for marker in [
@@ -912,11 +911,27 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
         return fail("请先提交或贮藏所有未提交改动，再升级版本；不会混入其它修改");
     }
 
-    let head = git(root, &["rev-parse", "HEAD"])?;
+    Ok(Snapshot {
+        root: root_real,
+        head: git(root, &["rev-parse", "HEAD"])?,
+        branch,
+    })
+}
+
+pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
+    let snapshot = preflight(root)?;
     let commits = release_commits(root, None)?;
     let mut plan = plan(root, request.level, &commits)?;
-    plan.head = head.clone();
+    plan.head.clone_from(&snapshot.head);
+    validate_plan(root, &plan)?;
+    let result = plan.preview_json();
+    if request.dry_run {
+        return Ok(result);
+    }
+    apply_plan(root, &snapshot, &plan, request, result)
+}
 
+fn validate_plan(root: &Path, plan: &Plan) -> Result<()> {
     // 标签不能重复。放在预览之前：既然注定失败，就别让用户白确认一次。
     if !git(root, &["tag", "--list", &plan.tag])?.is_empty() {
         return fail(format!("标签 {} 已存在，不能重复发布", plan.tag));
@@ -934,15 +949,19 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
     })?;
 
     // 版本文件必须都被 git 跟踪，否则 --only 提交会少文件。
-    let mut args: Vec<&str> = vec!["ls-files", "--error-unmatch", "--"];
+    let mut args: Vec<&str> = vec!["--literal-pathspecs", "ls-files", "--error-unmatch", "--"];
     args.extend(plan.files.iter().map(String::as_str));
     git(root, &args)?;
+    Ok(())
+}
 
-    let mut result = plan.preview_json();
-    if request.dry_run {
-        return Ok(result);
-    }
-
+fn apply_plan(
+    root: &Path,
+    snapshot: &Snapshot,
+    plan: &Plan,
+    request: &UpgradeRequest,
+    mut result: Value,
+) -> Result<Value> {
     let confirmed = (
         request.expected_head.as_deref(),
         request.expected_version.as_deref(),
@@ -960,7 +979,7 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
 
     // 落盘。任一失败都保留现场（与 py 一致：不自动回滚，让用户自己看）。
     for edit in &plan.edits {
-        if !sources::check_file(&root_real, &edit.rel)? {
+        if !sources::check_file(&snapshot.root, &edit.rel)? {
             return fail(format!("版本文件 {} 已不存在，已停止升级", edit.rel));
         }
         std::fs::write(&edit.path, &edit.content)
@@ -969,7 +988,7 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
 
     // 不再假定每个项目都有 Cargo/Tauri；直接复核预览中的完整目标内容。
     for edit in &plan.edits {
-        if sources::read_optional(&root_real, &edit.rel)?.as_deref() != Some(&edit.content) {
+        if sources::read_optional(&snapshot.root, &edit.rel)?.as_deref() != Some(&edit.content) {
             return fail(format!("{} 的内容与升级预览不一致，已停止提交", edit.rel));
         }
     }
@@ -984,14 +1003,17 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
         return fail("升级期间出现预期之外的文件改动，已停止提交");
     }
     // 落盘后复查 3：HEAD 没被并发移动。
-    if git(root, &["rev-parse", "HEAD"])? != plan.head {
-        return fail("提交历史在升级期间发生变化，已停止提交");
+    if git(root, &["rev-parse", "HEAD"])? != plan.head
+        || git(root, &["symbolic-ref", "--quiet", "HEAD"])? != snapshot.branch
+    {
+        return fail("提交历史或分支在升级期间发生变化，已停止提交");
     }
 
     // `--only` 只提交版本文件：即使外部工具并发暂存了别的文件也不会混进来。
     let files_owned: Vec<String> = plan.files.clone();
     let message = format!("chore(release): 版本号升级至 {}", plan.version);
     let mut commit_args: Vec<&str> = vec![
+        "--literal-pathspecs",
         "-c",
         "commit.gpgsign=false",
         "commit",
@@ -1004,8 +1026,10 @@ pub fn upgrade(root: &Path, request: &UpgradeRequest) -> Result<Value> {
     git(root, &commit_args)?;
 
     let commit = git(root, &["rev-parse", "HEAD"])?;
-    if git(root, &["rev-parse", "HEAD^"])? != plan.head {
-        return fail("提交历史在升级期间发生变化，已停止创建标签");
+    if git(root, &["rev-parse", "HEAD^"])? != plan.head
+        || git(root, &["symbolic-ref", "--quiet", "HEAD"])? != snapshot.branch
+    {
+        return fail("提交历史或分支在升级期间发生变化，已停止创建标签");
     }
 
     // 复查 4：提交内容与预期一致（防提交钩子篡改）。

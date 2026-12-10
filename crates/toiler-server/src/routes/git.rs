@@ -649,7 +649,7 @@ where
     response
 }
 
-fn resolve_key(state: &AppState, provider: &str) -> Option<String> {
+pub(super) fn resolve_key(state: &AppState, provider: &str) -> Option<String> {
     if let Some(key) = state.auth().api_key(provider) {
         return Some(key);
     }

@@ -5,6 +5,8 @@ import test from "node:test";
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const panel = await read("components/GitPanel.tsx");
 const history = await read("components/GitHistoryPanel.tsx");
+const workspace = await read("components/GitWorkspace.tsx");
+const resource = await read("hooks/useGitResource.ts");
 const globals = await read("app/globals.css");
 const historyCss = await read("components/GitHistoryPanel.module.css");
 
@@ -41,6 +43,27 @@ test("提交历史加载时三栏骨架就位,出错才落到错误条", () => {
   assert.match(block, /styles\.refsDivider/);
   assert.match(history, /!data && resource\.error && <div className=\{styles\.loadError\}>/);
   assert.match(history, /\{data && <>/);
+});
+
+test("刷新与重试保留同一资源的成功结果，切换地址才隐藏旧结果", () => {
+  assert.match(resource, /\}, \[uri, version, attempt\]\);/);
+  assert.match(resource, /const current = result\?\.uri === uri \? result : undefined/);
+  assert.match(resource, /data: previous\?\.uri === uri \? previous\.data : undefined, error:/);
+  assert.match(resource, /return \(\) => controller\.abort\(\)/);
+});
+
+test("提交历史刷新不重建列表，只有起始提交变化才丢弃旧续页", () => {
+  assert.match(history, /useGitResource<GitHistoryRefs>\(url\("refs", cwd\), version\)/);
+  assert.match(history, /<CommitHistory key=\{`\$\{cwd\}:\$\{selectedRef\}:\$\{searchKey\}`\}[^\n]*version=\{version\}/);
+  assert.match(history, /if \(pages && pages\.start !== start\) setPages\(undefined\)/);
+  assert.match(history, /commits\.some\(\(commit\) => commit\.hash === selection\)/);
+});
+
+test("工作区差异刷新保留内容，滚动只在切换文件时归零", () => {
+  assert.match(workspace, /useGitResource<DiffResponse>\(url, selection\?\.scope === "commit" \? 0 : refreshKey\)/);
+  assert.match(workspace, /scroller\.current\?\.scrollTo\(0, 0\); \}, \[url\]\);/);
+  assert.match(workspace, /const patch = data\?\.patch;/);
+  assert.match(workspace, /<WorkspaceDiffNavigation key=\{url\} patchText=\{patch\}/);
 });
 
 test("加载骨架尊重减少动效偏好", () => {

@@ -46,10 +46,7 @@ pub const REMOTE_CLIENT_HEADER: &str = "x-toiler-remote-client";
 /// 打开文件管理器的超时（pi 的 `execFile` 选项里写的是 10 秒）。
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 测试与非常规安装可以指定替代的系统文件管理器命令。
-///
-/// 存在的唯一理由是测试：真正执行 `open -R` 会在开发机上弹出 Finder 窗口，
-/// 让 `cargo test` 变成一次骚扰。产品路径不读这个变量。
+/// 接口测试可指定替代命令，以免运行 `cargo test` 时打开真实的文件管理器。
 const FILE_MANAGER_ENV: &str = "TOILER_FILE_MANAGER";
 
 #[derive(Debug, Deserialize, Default)]
@@ -110,13 +107,14 @@ pub async fn reveal(
         )
             .into_response();
     };
-    let program = std::env::var(FILE_MANAGER_ENV)
+    let override_program = std::env::var(FILE_MANAGER_ENV)
         .ok()
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or(program);
+        .filter(|value| !value.is_empty());
+    let using_default_explorer = cfg!(windows) && override_program.is_none();
+    let program = override_program.as_deref().unwrap_or(&program);
 
-    match run_opener(&program, &args).await {
+    match run_opener(program, &args, using_default_explorer).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -127,7 +125,11 @@ pub async fn reveal(
 }
 
 /// 执行一次打开动作，超时即 kill（对应 pi 的 `timeout: 1e4, windowsHide: true`）。
-async fn run_opener(program: &str, args: &[String]) -> std::io::Result<()> {
+async fn run_opener(
+    program: &str,
+    args: &[String],
+    using_default_explorer: bool,
+) -> std::io::Result<()> {
     let mut child = crate::process::tokio_command(program)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -138,7 +140,9 @@ async fn run_opener(program: &str, args: &[String]) -> std::io::Result<()> {
     match tokio::time::timeout(OPEN_TIMEOUT, child.wait()).await {
         Ok(status) => {
             let status = status?;
-            if status.success() {
+            // Explorer 即使已将请求交给桌面 Shell、窗口能正常打开，也可能返回 1。
+            // 仅内置 Explorer 容忍此状态，替代命令及其他平台仍需返回 0。
+            if status.success() || (using_default_explorer && status.code() == Some(1)) {
                 Ok(())
             } else {
                 Err(std::io::Error::other(format!("命令退出码 {status}")))
@@ -239,17 +243,27 @@ mod tests {
         assert_eq!(args, vec!["/tmp/a".to_string()]);
     }
 
-    /// 超时与失败都必须变成 `Err`，否则前端会以为窗口已经弹出来了。
     #[tokio::test]
-    async fn failures_are_reported_not_swallowed() {
-        let error = run_opener("/nonexistent/file-manager", &[])
+    async fn only_default_explorer_tolerates_exit_code_one() {
+        async fn run_with_exit_code(code: u8, using_default_explorer: bool) -> std::io::Result<()> {
+            let (program, options, command) = if cfg!(windows) {
+                ("cmd.exe", &["/D", "/C"][..], format!("exit /b {code}"))
+            } else {
+                ("/bin/sh", &["-c"][..], format!("exit {code}"))
+            };
+            let mut args: Vec<_> = options.iter().map(|arg| (*arg).to_string()).collect();
+            args.push(command);
+            run_opener(program, &args, using_default_explorer).await
+        }
+
+        assert!(run_with_exit_code(0, false).await.is_ok());
+        assert!(run_with_exit_code(1, true).await.is_ok());
+        assert!(run_with_exit_code(1, false).await.is_err());
+        assert!(run_with_exit_code(3, true).await.is_err());
+
+        let error = run_opener("toiler-nonexistent-file-manager.exe", &[], true)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-
-        let failure = run_opener("/bin/sh", &["-c".to_string(), "exit 3".to_string()])
-            .await
-            .unwrap_err();
-        assert!(failure.to_string().contains('3'), "{failure}");
     }
 }

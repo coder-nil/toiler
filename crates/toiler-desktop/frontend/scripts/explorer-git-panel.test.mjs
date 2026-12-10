@@ -129,7 +129,7 @@ test("Git 面板在远程区显示地址，分支同步数字仍由工作树选�
 test("Git 操作区自动重读只读本地状态，工具栏刷新仍同步远程", () => {
   assert.match(panel, /const refresh = useCallback\(async \(refreshRemote = false, remoteName = remoteChoice\.current\) => \{[\s\S]*?if \(!refreshRemote\) params\.set\("localOnly", "true"\)/);
   assert.match(panel, /void refresh\(\)\.catch[^\n]+\[refresh, historyMutation\]/);
-  assert.match(panel, /const refreshFromToolbar = async \(\) => \{\s*try \{\s*await refresh\(true\);/);
+  assert.match(panel, /const refreshFromToolbar = async \(\) => \{[\s\S]*?const local = await refresh\(\);[\s\S]*?onChanged\(\);[\s\S]*?await refresh\(true\);/);
 });
 
 test("远程在 Git 操作区顶部，提交与提交并推送相邻，不再显示独立合并区", () => {

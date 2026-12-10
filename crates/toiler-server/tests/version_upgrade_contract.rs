@@ -16,14 +16,7 @@
 //! 现在 [`desktop_window_request_shape_is_allowed`] 专门盯这一点：它发出的
 //! Origin 就是桌面窗口真实会发的回环地址，不带任何伪造的 `tauri://`。
 //!
-//! ## 闸门不管「谁在打」这件事
-//!
-//! Origin 判定也区分不出手机与隧道：两者都经 `lan_proxy`，而
-//! `rewrite_request_head()` 会把它们的 `Origin` 改写成
-//! `http://127.0.0.1:<server_port>`，与桌面窗口发出的值逐字节相同。按当前决策，
-//! 这个能力靠**前端只在桌面壳里渲染按钮**（`window.__PI_WEB_DESKTOP__`）收口，
-//! 服务端不再加严格判别。别把这些断言当成「手机与隧道被硬隔离」的证据 ——
-//! 它们只证明「命令行直启的进程没有这个能力」。
+//! 桌面 WebView 和手机代理都使用回环 Origin；后者由代理追加标记头来区分。
 
 #![allow(clippy::await_holding_lock)]
 
@@ -66,9 +59,12 @@ fn ascii_cwd(path: &std::path::Path) -> String {
 }
 
 fn app(cwd: &std::path::Path) -> axum::Router {
-    // 允许根要包含 cwd，否则请求会先被「不在允许范围」挡掉，
-    // 测不到我们关心的桌面壳闸门。`with_cwd` 会把 cwd 种进允许根。
     let catalog = ModelCatalog::from_config(json!({"providers": {}}), None).unwrap();
+    app_with_catalog(cwd, catalog)
+}
+
+fn app_with_catalog(cwd: &std::path::Path, catalog: ModelCatalog) -> axum::Router {
+    // 允许根要包含 cwd，否则请求会先被「不在允许范围」挡掉。
     let state = AppState::with_cwd(cwd.join("sessions"), catalog, cwd)
         .with_stores(
             AuthStore::new(cwd.join("auth.json")),
@@ -192,11 +188,7 @@ async fn desktop_window_request_shape_is_allowed() {
     );
 }
 
-/// 跨站 `Origin` 仍被 `Trusted` 那一层挡住，与桌面壳闸门无关。
-///
-/// 注意这**不是**「手机与隧道被挡住」的证据：`lan_proxy` 会把它们的 `Origin`
-/// 改写成回环地址，所以经代理进来的请求在这一层是通过的（见文件头说明）。
-/// 这条只为守住「不经过代理、直接跨站打过来」的请求被拒。
+/// 跨站 `Origin` 仍被 Host / Origin 校验挡住。
 #[tokio::test]
 async fn foreign_origin_is_rejected_by_the_trusted_layer() {
     let _guard = acquire_env();
@@ -208,6 +200,149 @@ async fn foreign_origin_is_rejected_by_the_trusted_layer() {
         let (status, body) = post(app(&root), &url, preview_body(), Some(origin)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "origin={origin}: {body}");
     }
+}
+
+/// 手机代理的请求即使与桌面窗口同源，也不能触发模型或 Git 操作。
+#[tokio::test]
+async fn rejects_remote_client_with_loopback_origin() {
+    let _guard = acquire_env();
+    let _env = DesktopEnv::set(DESKTOP_ENV);
+    let root = fixture("remote-client");
+    let request = Request::post(format!("/api/version-upgrade?cwd={}", ascii_cwd(&root)))
+        .header("host", LOOPBACK)
+        .header("origin", format!("http://{LOOPBACK}"))
+        .header("content-type", "application/json")
+        .header("x-toiler-remote-client", "1")
+        .body(Body::from(
+            json!({"level":"patch", "dryRun":true, "useModel":true}).to_string(),
+        ))
+        .unwrap();
+    let response = app(&root).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// 模拟模型为非内置发布布局生成改动，确认使用缓存中同一份方案，不再请求模型。
+#[tokio::test]
+async fn model_preview_and_confirmation_use_the_same_edits() {
+    use rpi_ai::{
+        AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Content, Context,
+        DoneReason, Model, Provider, SimpleStreamOptions, StopReason,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct TestProvider {
+        model: Model,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for TestProvider {
+        fn id(&self) -> &str {
+            "stub"
+        }
+        fn models(&self) -> &[Model] {
+            std::slice::from_ref(&self.model)
+        }
+
+        async fn stream_simple(
+            &self,
+            model: &Model,
+            _context: &Context,
+            options: &SimpleStreamOptions,
+        ) -> AssistantMessageEventStream {
+            let reply = match self.calls.fetch_add(1, Ordering::Relaxed) {
+                0 => r#"{"paths":["release.properties"]}"#,
+                1 => {
+                    r#"{"current":"1.2.3","edits":[{"path":"release.properties","before":"app_revision=1.2.3","after":"app_revision={{next_version}}"}]}"#
+                }
+                _ => panic!("确认时不得调用模型"),
+            };
+            let (mut producer, stream) =
+                rpi_ai::event_stream::create_assistant_message_event_stream_with_cancellation(
+                    &options.signal,
+                );
+            let mut message = AssistantMessage::terminal(
+                model.api.clone(),
+                model.provider.clone(),
+                model.id.clone(),
+                StopReason::Stop,
+                "",
+                0,
+            );
+            message.error_message = None;
+            message.content = vec![Content::text(reply)];
+            tokio::spawn(async move {
+                let _ = producer
+                    .push(AssistantMessageEvent::Done {
+                        reason: DoneReason::Stop,
+                        message,
+                    })
+                    .await;
+            });
+            stream
+        }
+    }
+
+    let _guard = acquire_env();
+    let _env = DesktopEnv::set(DESKTOP_ENV);
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let file = root.join("release.properties");
+    std::fs::write(&file, "app_revision=1.2.3\n").unwrap();
+    let git = |args: &[&str]| {
+        toiler_server::gitsvc::run_git(root, args, std::time::Duration::from_secs(5)).unwrap()
+    };
+    git(&["init"]);
+    git(&["config", "user.name", "Toiler Test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "core.hooksPath", ".git/no-hooks"]);
+    git(&["config", "core.autocrlf", "false"]);
+    git(&["add", "-f", "release.properties"]);
+    git(&["-c", "commit.gpgsign=false", "commit", "-m", "初始提交"]);
+
+    let mut catalog = ModelCatalog::from_config(
+        json!({"providers":{"stub":{
+            "api":"openai-completions", "baseUrl":"https://example.invalid/v1", "apiKey":"test-key",
+            "models":[{"id":"stub"}]
+        }}}),
+        None,
+    )
+    .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    catalog.providers = vec![Arc::new(TestProvider {
+        model: catalog.model_for("stub", "stub").unwrap().clone(),
+        calls: calls.clone(),
+    })];
+    let app = app_with_catalog(root, catalog);
+    let url = format!("/api/version-upgrade?cwd={}", ascii_cwd(root));
+    let origin = format!("http://{LOOPBACK}");
+    let (status, preview) = post(
+        app.clone(),
+        &url,
+        json!({"level":"major", "dryRun":true, "useModel":true}),
+        Some(&origin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["version"], "2.0.0");
+    assert_eq!(preview["replacements"][0]["after"], "app_revision=2.0.0");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "app_revision=1.2.3\n"
+    );
+    let (status, result) = post(app, &url, json!({"level":"major", "dryRun":false, "useModel":true,
+        "expectedHead":preview["head"], "expectedVersion":preview["version"], "expectedPlan":preview["planId"]}), Some(&origin)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "app_revision=2.0.0\n"
+    );
+    assert_eq!(git(&["rev-parse", "refs/tags/v2.0.0"]), result["commit"]);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 /// 参数校验：缺 cwd / 相对路径 / 不存在目录都回 400，且都在桌面壳闸门之后。

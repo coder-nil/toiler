@@ -17,12 +17,13 @@ interface NavigationLayout {
   added: ReturnType<typeof diffNavigationMarks>;
 }
 
-export function WorkspaceDiffNavigation({ scroller, table, controls, beforeLabel, afterLabel }: {
+export function WorkspaceDiffNavigation({ scroller, table, controls, beforeLabel, afterLabel, patchText }: {
   scroller: RefObject<HTMLDivElement | null>;
   table: RefObject<HTMLTableElement | null>;
   controls: string;
   beforeLabel: string;
   afterLabel: string;
+  patchText: string | undefined;
 }) {
   const { t } = useI18n();
   const [layout, setLayout] = useState<NavigationLayout | null>(null);
@@ -92,7 +93,8 @@ export function WorkspaceDiffNavigation({ scroller, table, controls, beforeLabel
       observer.disconnect();
       scroll.removeEventListener("scroll", syncViewport);
     };
-  }, [scroller, table]);
+    // 补丁可能换了行号或增删标记但高度不变，不能只靠 ResizeObserver。
+  }, [scroller, table, patchText]);
 
   if (!layout) return null;
   const { rows, height, contentHeight } = layout;

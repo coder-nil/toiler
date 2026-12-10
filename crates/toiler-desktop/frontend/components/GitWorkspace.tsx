@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ArrowLeft, GitBranch, GitCompareArrows, PanelLeft } from "lucide-react";
+import { useGitResource } from "@/hooks/useGitResource";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useTheme } from "@/hooks/useTheme";
-import { readApiJson } from "@/lib/api-json";
 import { highlightDiffFile, type DiffSyntaxToken } from "@/lib/diff-syntax";
 import { getFileName } from "@/lib/file-paths";
 import { workspaceDiffUrl, type GitDiffSelection } from "@/lib/git-workspace";
@@ -130,29 +130,14 @@ interface DiffResponse { patch: string; oversized: boolean }
 
 function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection: GitDiffSelection | null; refreshKey: number }) {
   const { t } = useI18n();
-  const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ key: string; data?: DiffResponse; error?: string }>();
   const url = selection ? workspaceDiffUrl(cwd, selection) : null;
-  const key = url ? `${retry}:${selection?.scope === "commit" ? 0 : refreshKey}:${url}` : null;
+  const { data, error, retry } = useGitResource<DiffResponse>(url, selection?.scope === "commit" ? 0 : refreshKey);
   const scroller = useRef<HTMLDivElement>(null);
   const table = useRef<HTMLTableElement>(null);
   const scrollId = useId();
-  useEffect(() => {
-    if (!url || !key) return;
-    const controller = new AbortController();
-    scroller.current?.scrollTo(0, 0);
-    void fetch(url, { cache: "no-store", signal: controller.signal })
-      .then((response) => readApiJson<DiffResponse>(response))
-      .then((data) => {
-        if (!controller.signal.aborted) setResult({ key, data });
-      }, (error: unknown) => {
-        if (!controller.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : String(error) });
-      });
-    return () => controller.abort();
-  }, [key, url]);
+  useLayoutEffect(() => { scroller.current?.scrollTo(0, 0); }, [url]);
 
-  const current = result?.key === key ? result : undefined;
-  const patch = current?.data?.patch;
+  const patch = data?.patch;
   const files = useMemo(() => patch ? parseUnifiedPatch(patch) : null, [patch]);
   const navigable = selection !== null && selection.scope !== "commit";
   const [beforeLabel, afterLabel] = selection ? DIFF_SOURCES[selection.scope].map((source) => t(source)) : ["", ""];
@@ -170,16 +155,17 @@ function WorkspaceDiff({ cwd, selection, refreshKey }: { cwd: string; selection:
     <div className={styles.diffBody}>
       <div id={scrollId} ref={scroller} className={styles.diffScroll} tabIndex={0} role="region" aria-label={t("gitWorkspace.diff")}>
         {!selection ? <p className={styles.hint}>{t("gitWorkspace.pickFile")}</p> :
-          current?.error ? <div className={styles.hint} role="alert">
-            <p>{current.error}</p><button type="button" className={styles.retry} onClick={() => setRetry((value) => value + 1)}>{t("gitHistory.retry")}</button>
-          </div> : !current?.data ? <p className={styles.hint} role="status">{t("gitHistory.loading")}</p> :
-            current.data.oversized ? <p className={styles.hint}>{t("gitWorkspace.oversized")}</p> :
+          !data ? !error && <p className={styles.hint} role="status">{t("gitHistory.loading")}</p> :
+            data.oversized ? <p className={styles.hint}>{t("gitWorkspace.oversized")}</p> :
               !patch ? <p className={styles.hint}>{t("gitWorkspace.noTextDiff")}</p> :
                 files ? <WorkspacePatch files={files} path={selection.path} beforeLabel={beforeLabel} afterLabel={afterLabel}
                   navigable={navigable} table={table} /> : <pre className={styles.patchMeta}>{patch}</pre>}
+        {error && <div className={styles.hint} role="alert">
+          <p>{error}</p><button type="button" className={styles.retry} onClick={retry}>{t("gitHistory.retry")}</button>
+        </div>}
       </div>
-      {files && !current?.data?.oversized && navigable &&
-        <WorkspaceDiffNavigation key={key} scroller={scroller} table={table} controls={scrollId} beforeLabel={beforeLabel} afterLabel={afterLabel} />}
+      {files && !data?.oversized && navigable &&
+        <WorkspaceDiffNavigation key={url} patchText={patch} scroller={scroller} table={table} controls={scrollId} beforeLabel={beforeLabel} afterLabel={afterLabel} />}
     </div>
   </section>;
 }

@@ -230,25 +230,6 @@ class BumpVersionTests(unittest.TestCase):
             self.assertEqual(bump.main(["--dry-run", "--no-changelog"]), 0)
             self.assertEqual(bump.main(["--check"]), 0)
 
-    def test_desktop_driver_uses_embedded_script_and_json_protocol(self):
-        self.prepare_files()
-        script_path = self.root / "tools/bump-version.py"
-        script_path.parent.mkdir()
-        script_path.write_text("raise RuntimeError('绝不能执行项目提供的脚本')\n", encoding="utf-8")
-        self.git("add", ".")
-        self.commit("chore: 测试项目脚本")
-        native = (PROJECT_ROOT / "crates/toiler-desktop/src/version_upgrade.rs").read_text(encoding="utf-8")
-        driver = native.split('const DRIVER: &str = r#"', 1)[1].split('"#;', 1)[0]
-        script = (PROJECT_ROOT / "tools/bump-version.py").read_text(encoding="utf-8")
-        result = subprocess.run(
-            [os.sys.executable, "-I", "-X", "utf8", "-c", driver, str(script_path), json.dumps({"level": "patch", "dryRun": True})],
-            input=script, cwd=self.root, text=True, encoding="utf-8", capture_output=True, check=True,
-        )
-        preview = json.loads(result.stdout)
-        self.assertEqual(preview["version"], "1.0.1")
-        self.assertIn("测试项目脚本", preview["output"])
-        self.assertEqual(self.git("status", "--porcelain"), "")
-
     def test_desktop_preview_never_writes_or_creates_tags(self):
         files = self.prepare_files()
         before = {path: path.read_bytes() for path in files}

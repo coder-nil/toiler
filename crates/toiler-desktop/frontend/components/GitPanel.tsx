@@ -119,6 +119,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const [rememberCredential, setRememberCredential] = useState(false);
   const remoteChoice = useRef("");
   const statusRequest = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
   const [confirmingDiscardAll, setConfirmingDiscardAll] = useState(false);
   const [confirmingDiscardFile, setConfirmingDiscardFile] = useState<string | null>(null);
@@ -130,7 +131,10 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   // 首帧服务端渲染没有 `navigator`，先用 linux 文案占位，挂载后立刻改成真实平台。
   // 这段只在 git 不可用时的安装提示里用到，改文案不会影响布局。
   const [platform, setPlatform] = useState<InstallPlatform>("linux");
-  const [versionPreview, setVersionPreview] = useState<{ level: VersionUpgradeLevel; data: VersionUpgradePreview } | null>(null);
+  const [modelUpgradeCwd, setModelUpgradeCwd] = useState<string | null>(null);
+  const [versionPreview, setVersionPreview] = useState<{ cwd: string; level: VersionUpgradeLevel; data: VersionUpgradePreview } | null>(null);
+  const activeCwd = useRef(cwd);
+  useLayoutEffect(() => { activeCwd.current = cwd; }, [cwd]);
   const [versionResult, setVersionResult] = useState<{ cwd: string; tag: string } | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const versionDialogRef = useRef<HTMLDivElement>(null);
@@ -201,6 +205,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     setPushPrompt(null);
     setConflict(null);
     setVersionPreview(null);
+    setModelUpgradeCwd(null);
     setVersionResult(null);
   }, [cwd]);
 
@@ -307,9 +312,10 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     setError(null);
     setVersionResult(null);
     try {
-      const data = await upgradeProjectVersion(cwd, level, preview);
+      const data = await upgradeProjectVersion(cwd, level, preview, modelUpgradeCwd === cwd);
+      if (activeCwd.current !== cwd) return;
       if (!preview) {
-        setVersionPreview({ level, data });
+        setVersionPreview({ cwd, level, data });
       } else {
         setVersionPreview(null);
         setVersionResult({ cwd, tag: data.tag });
@@ -317,13 +323,14 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
         await refresh();
       }
     } catch (reason) {
+      if (activeCwd.current !== cwd) return;
       setVersionPreview(null);
       setError(reason instanceof Error ? reason.message : String(reason));
       void refresh().catch(() => undefined);
     } finally {
       setBusy(null);
     }
-  }, [cwd, onChanged, refresh, t]);
+  }, [cwd, modelUpgradeCwd, onChanged, refresh]);
 
   const summarizeCommitMessage = useCallback(async () => {
     setBusy("summarize");
@@ -457,11 +464,21 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const sshAuthFailed = needsSshCredential && /permission denied \(publickey\)/i.test(error ?? "");
 
   const refreshFromToolbar = async () => {
+    const isCurrent = () => panelRef.current !== null && activeCwd.current === cwd;
+    setRefreshing(true);
+    setError(null);
     try {
-      await refresh(true);
+      // 先显示本地文件状态，不让网络延迟挡住变更列表；仍保留手动同步上游的语义。
+      const local = await refresh();
+      if (!isCurrent()) return;
       onChanged();
+      if (!local.upstreamRemote || local.upstreamRemote === ".") return;
+      await refresh(true);
+      if (isCurrent()) onChanged();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (isCurrent()) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (isCurrent()) setRefreshing(false);
     }
   };
 
@@ -490,7 +507,8 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
               type="button"
               className={refreshButtonClassName}
               onClick={() => void refreshFromToolbar()}
-              disabled={disabled || Boolean(versionPreview)}
+              disabled={disabled || refreshing || Boolean(versionPreview)}
+              aria-busy={refreshing || undefined}
               title={t("git.refreshStatus")}
               aria-label={t("git.refreshStatus")}
             >
@@ -582,6 +600,9 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
                 <ActionButton label={t("git.createTag")} action="create_tag" busy={busy} disabled={!newTag.trim() || Boolean(versionPreview)} onClick={() => void run("create_tag", { tag: newTag.trim(), ...(tagMessage.trim() ? { message: tagMessage.trim() } : {}) })} />
                 {VERSION_UPGRADE_LEVELS.map((level) => <ActionButton key={level} label={t(`git.versionUpgrade.${level}`)} action={`bump_${level}`} busy={busy} disabled={!desktop || Boolean(summary.operation) || Boolean(versionPreview)} title={t(desktop ? "git.versionUpgradeHint" : "git.versionUpgradeDesktopOnly")} onClick={() => void versionUpgrade(level)} />)}
               </div>
+              {desktop && <label className="git-hint">
+                <input type="checkbox" checked={modelUpgradeCwd === cwd} disabled={Boolean(busy) || Boolean(versionPreview)} onChange={(event) => setModelUpgradeCwd(event.target.checked ? cwd : null)} /> {t("git.versionUpgradeUseModel")}
+              </label>}
               {!desktop && <div className="git-hint">{t("git.versionUpgradeDesktopOnly")}</div>}
               {versionResult?.cwd === cwd && <div role="status" className="git-note">{t("git.versionUpgradeDone", { tag: versionResult.tag })}</div>}
               {summary.tags.length === 0
@@ -631,11 +652,16 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
             </div>
           </form>
         </dialog>}
-        {versionPreview && summary?.isGitRepository && <div ref={versionDialogRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-label={t("git.versionUpgradeConfirm", { version: versionPreview.data.version })} className="git-version-confirm">
+        {versionPreview?.cwd === cwd && summary?.isGitRepository && <div ref={versionDialogRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-label={t("git.versionUpgradeConfirm", { version: versionPreview.data.version })} className="git-version-confirm">
           <div className="git-confirm-panel">
             <p className="git-confirm-text">{t("git.versionUpgradeConfirm", { version: versionPreview.data.version })}</p>
-            <p className="git-confirm-note">{t("git.versionUpgradeScope", { current: versionPreview.data.current, tag: versionPreview.data.tag })}</p>
-            <pre className="git-version-preview">{versionPreview.data.files.join("\n")}{"\n\n"}{versionPreview.data.output}</pre>
+            <p className="git-confirm-note">{t(versionPreview.data.useModel ? "git.versionUpgradeModelScope" : "git.versionUpgradeScope", { current: versionPreview.data.current, tag: versionPreview.data.tag })}</p>
+            {versionPreview.data.replacements?.map(({ path, before, after }, index) => <div key={`${path}:${index}`}>
+              <p className="git-confirm-note"><code>{path}</code></p>
+              <pre className="git-version-preview">{t("git.versionUpgradeBefore")}{"\n"}{before}{"\n\n"}{t("git.versionUpgradeAfter")}{"\n"}{after}</pre>
+            </div>)}
+            {versionPreview.data.useModel && <p className="git-confirm-note">{t("git.versionUpgradeCommitSummary")}</p>}
+            <pre className="git-version-preview">{!versionPreview.data.useModel && `${versionPreview.data.files.join("\n")}\n\n`}{versionPreview.data.output}</pre>
             <div className="git-confirm-actions">
               <ActionButton label={t("git.discardAllConfirmCancel")} action={`bump_${versionPreview.level}`} busy={busy} onClick={() => setVersionPreview(null)} />
               <ActionButton label={t("git.versionUpgradeApply")} action={`bump_${versionPreview.level}`} busy={busy} onClick={() => void versionUpgrade(versionPreview.level, versionPreview.data)} />
