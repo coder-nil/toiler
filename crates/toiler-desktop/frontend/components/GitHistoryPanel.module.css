@@ -24,7 +24,7 @@
   outline-offset: -2px;
 }
 
-.toolbar, .columnBar, .refToolbar, .navigation {
+.columnBar, .refToolbar, .navigation {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -32,17 +32,14 @@
   border-bottom: 1px solid var(--border);
 }
 
-.toolbar { min-height: 36px; padding: 0 8px 0 12px; background: var(--bg-chrome); }
-.toolbar > svg { color: var(--accent); flex: none; }
-.toolbar h2, .columnBar h3, .detailBody h3 { font-size: inherit; font-weight: 650; margin: 0; }
-.toolbar h2 { margin-right: auto; }
+.columnBar h3, .detailBody h3 { font-size: inherit; font-weight: 650; margin: 0; }
 .ellipsis, .time { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .iconButton { display: grid; place-items: center; width: 29px; height: 29px; flex: none; border-radius: var(--radius-sm); color: var(--text-muted); }
 .iconButton:hover { background: var(--bg-hover); color: var(--text); }
 .panel :is(button, summary) { cursor: pointer; }
 .queryButton { display: flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: var(--radius-xs); color: var(--text-muted); font-size: 12px; }
 .queryButton:hover { background: var(--bg-hover); }
-.queryButton[aria-expanded="true"], .queryButton[data-active="true"] { background: var(--history-selected); color: var(--text); }
+.queryButton[aria-expanded="true"], .queryButton[data-active="true"] { background: color-mix(in srgb, var(--accent) 15%, var(--bg)); color: var(--text); }
 .queryForm:not([hidden]) { display: grid; }
 .queryForm {
   flex: 0 1 auto;
@@ -164,9 +161,6 @@ button.commitGrid[aria-pressed="true"] { --history-row: var(--history-selected);
 .author[data-own="true"] { color: light-dark(#000, var(--text)); font-weight: 700; }
 .pageControls { display: flex; justify-content: center; padding: 12px; border-top: 1px solid var(--border); }
 .hint { margin: 0; padding: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
-.actionError, .actionStatus { margin: 0; max-height: 35%; overflow: auto; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.actionError { color: var(--danger); }
-.actionStatus { color: var(--text-muted); }
 .hint p { margin: 4px 0 8px; }
 .secondaryButton { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-panel); color: var(--text); font-size: 12px; }
 .secondaryButton:hover:not(:disabled) { background: var(--bg-hover); }

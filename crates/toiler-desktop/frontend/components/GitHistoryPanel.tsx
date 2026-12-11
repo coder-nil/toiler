@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ChevronRight, FileText, GitBranch, GitCommitHorizontal, GitMerge, History, MoreHorizontal, RefreshCw, Search, Star, Tag } from "lucide-react";
+import { ChevronRight, FileText, GitBranch, GitCommitHorizontal, GitMerge, MoreHorizontal, RefreshCw, Search, Star, Tag } from "lucide-react";
+import { createPortal } from "react-dom";
+import { gitOperationError, recordGitOperation } from "@/lib/git-operation-log";
 import type { GitDiffSelection } from "@/lib/git-workspace";
 import { useGitResource, requestGitResource } from "@/hooks/useGitResource";
 import { useI18n } from "@/hooks/useI18n";
@@ -53,7 +55,7 @@ function SkeletonRows({ rows = 6 }: { rows?: number }) {
   </div>;
 }
 
-export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, onChanged }: { cwd: string; refreshKey: number; onSelectFile: (file: GitDiffSelection) => void; selectedFile: GitDiffSelection | null; onChanged: () => void }) {
+export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, onChanged, toolbarTarget }: { cwd: string; refreshKey: number; onSelectFile: (file: GitDiffSelection) => void; selectedFile: GitDiffSelection | null; onChanged: () => void; toolbarTarget: HTMLElement | null }) {
   const { t } = useI18n();
   const panel = useRef<HTMLElement>(null);
   const refsId = useId();
@@ -180,6 +182,7 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
     actionPending.current = true;
     setActionBusy(true);
     setActionError(null);
+    const operation = { label: mode ? "gitHistory.reset" : "gitHistory.cherryPick", target: target.commit.hash.slice(0, 8) };
     try {
       const response = await fetch("/api/git/history-action", {
         method: "POST",
@@ -188,9 +191,11 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
           ...(mode ? { action: "reset", mode } : { action: "cherry_pick" }) }),
       });
       await readApiJson<{ ok: true }>(response);
+      recordGitOperation(cwd, { ...operation, status: "success" });
       setResetTarget(null);
     } catch (error) {
-      setActionError(errorMessage(error));
+      recordGitOperation(cwd, { ...operation, status: "failure", detail: gitOperationError(error) });
+      if (mode) setActionError(errorMessage(error));
     } finally {
       actionPending.current = false;
       setActionBusy(false);
@@ -242,20 +247,17 @@ export function GitHistoryPanel({ cwd, refreshKey, onSelectFile, selectedFile, o
 
   return (
     <section ref={panel} className={styles.panel} aria-label={t("gitHistory.title")} data-pane={pane}>
-      <header className={styles.toolbar}>
-        <History size={15} aria-hidden="true" />
-        <h2>{t("gitHistory.title")}</h2>
+      {toolbarTarget && createPortal(<>
         <button ref={searchButton} type="button" className={styles.queryButton} data-active={filtered}
           aria-expanded={showFilters} aria-controls={formId} onClick={() => setShowFilters((value) => !value)}>
           <Search size={14} aria-hidden="true" />{t(filtered ? "gitHistory.filtersActive" : "gitHistory.search")}
         </button>
         <button type="button" className={styles.iconButton} onClick={() => setReload((value) => value + 1)}
           aria-label={t("gitHistory.refresh")} title={t("gitHistory.refresh")}><RefreshCw size={15} aria-hidden="true" /></button>
-      </header>
+      </>, toolbarTarget)}
       <GitRefActions cwd={cwd} data={data} anchor={refMenu} onClose={closeRefMenu} onChanged={onChanged} restoreFocus={restoreActionFocus}
         onSelection={(ref, next) => setReference((value) => next === "HEAD" || value === ref ? next : value)} />
-      {!resetTarget && actionError && <p className={styles.actionError} role="alert">{actionError}</p>}
-      {!resetTarget && actionBusy && <p className={styles.actionStatus} role="status">{t("gitHistory.cherryPickBusy")}</p>}
+      {!resetTarget && actionBusy && <span className="sr-only" role="status">{t("gitHistory.cherryPickBusy")}</span>}
       <form id={formId} hidden={!showFilters} className={styles.queryForm} aria-label={t("gitHistory.search")}
         onSubmit={(event) => { event.preventDefault(); applySearch(draft); }}>
         <label>{t("gitHistory.shortHash")}

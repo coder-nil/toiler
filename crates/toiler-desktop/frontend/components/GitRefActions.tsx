@@ -6,8 +6,8 @@ import { useI18n } from "@/hooks/useI18n";
 import { readApiJson } from "@/lib/api-json";
 import { REF_ACTIONS, historyRefKind, shortRef, type GitHistoryRef, type GitHistoryRefs, type RefAction } from "@/lib/git-history";
 import { HistoryActionMenu, type HistoryActionAnchor } from "./GitHistoryActions";
+import { gitOperationError, recordGitOperation } from "@/lib/git-operation-log";
 import styles from "./GitHistoryActions.module.css";
-import panelStyles from "./GitHistoryPanel.module.css";
 
 export interface RefActionAnchor extends HistoryActionAnchor {
   item: GitHistoryRef;
@@ -45,20 +45,29 @@ export function GitRefActions({ cwd, data, anchor, onClose, onChanged, onSelecti
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const present = useRef<HTMLDivElement>(null);
+  const present = useRef<HTMLSpanElement>(null);
 
   async function run(ref: string, command: RequestAction) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError(null);
+    const kind = historyRefKind(ref);
+    const label = command.action === "delete" ? deleteLabel(kind) : {
+      checkout: "gitRefs.checkout", update: "gitLog.updateBranch", push: "git.push", push_tag: "gitLog.pushTag",
+      merge: "gitLog.mergeBranch", create_branch: "gitLog.createBranch", rename: "gitLog.renameBranch",
+    }[command.action];
+    const target = "newBranch" in command ? `${shortRef(ref)} → ${command.newBranch}`
+      : "targetBranch" in command ? `${shortRef(ref)} → ${command.remote}/${command.targetBranch}` : shortRef(ref);
     try {
       await requestGitRefAction(cwd, ref, command);
+      recordGitOperation(cwd, { label, target, status: "success" });
       if (command.action === "checkout" || command.action === "create_branch") onSelection(ref, "HEAD");
       if (command.action === "rename") onSelection(ref, `refs/heads/${command.newBranch}`);
       setConfirmation(null);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      recordGitOperation(cwd, { label, target, status: "failure", detail: gitOperationError(reason) });
+      if (confirmation) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -91,10 +100,7 @@ export function GitRefActions({ cwd, data, anchor, onClose, onChanged, onSelecti
   const into = data?.headBranch ? shortRef(data.headBranch) : "";
 
   return <>
-    <div ref={present} hidden={Boolean(confirmation) || (!error && !busy)}>
-      {busy && <p className={panelStyles.actionStatus} role="status">{t("gitRefs.working")}</p>}
-      {error && <p className={panelStyles.actionError} role="alert">{error}</p>}
-    </div>
+    <span ref={present} className="sr-only" role="status">{busy && !confirmation ? t("gitRefs.working") : null}</span>
     {anchor && ref && data && !busy && !confirmation && <HistoryActionMenu anchor={anchor} label={t("gitRefs.actions", { branch })} onClose={onClose} wide>
       {REF_ACTIONS[kind].map((action) => {
         const disabled = (action === "merge" && (!into || current)) || (current && (action === "checkout" || action === "delete"))
