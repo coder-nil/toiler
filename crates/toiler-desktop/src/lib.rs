@@ -487,6 +487,7 @@ pub fn run() {
     toiler_server::boot::init_tracing();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(ServerState(Mutex::new(None)))
         .manage(StartupWindow::default())

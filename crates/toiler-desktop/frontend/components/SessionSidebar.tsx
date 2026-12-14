@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { open as openNativeDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderPlus, GitBranch, GitCommitHorizontal, GitGraph, MessageSquare, PanelLeftClose, Pencil, Plus, RotateCw, Search, Speech, Star, Trash2, WandSparkles, X, Check, LoaderCircle } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import type { AppUpdateResponse } from "@/lib/api-types";
@@ -1090,11 +1091,25 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
   }, [customPathValue, customPathValidating]);
 
-  const handleCustomPathClick = useCallback(() => {
-    setCustomPathOpen(true);
-    setCustomPathError(null);
+  const handleCustomPathClick = useCallback(async () => {
     setDropdownOpen(false);
-  }, []);
+    setCustomPathError(null);
+    if (typeof window !== "undefined" && window.__PI_WEB_DESKTOP__) {
+      try {
+        const selected = await openNativeDialog({
+          directory: true,
+          multiple: false,
+          defaultPath: selectedCwd ?? homeDir ?? undefined,
+        });
+        if (typeof selected === "string") void commitCustomPath(selected);
+      } catch (error) {
+        setCustomPathError(error instanceof Error ? error.message : String(error));
+        setCustomPathOpen(true);
+      }
+      return;
+    }
+    setCustomPathOpen(true);
+  }, [selectedCwd, homeDir, commitCustomPath]);
 
   const openDirectoryRequestRef = useRef(openDirectoryRequest ?? 0);
   useEffect(() => {

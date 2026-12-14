@@ -18,6 +18,7 @@ tauri-build = { version = "2", features = [] }
 toiler-server = { path = "../toiler-server" }
 tauri = { version = "2.0.0", features = ["unstable", "image-png", "macos-private-api"] }
 # pi 前端在 __PI_WEB_DESKTOP__ 为 true 时走 tauri 通知（lib/desktop-notifications.ts）
+tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "net", "time", "signal"] }
 serde = { workspace = true }
