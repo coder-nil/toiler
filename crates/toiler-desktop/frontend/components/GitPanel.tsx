@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { ApiJsonError, readApiJson } from "@/lib/api-json";
 import { APPLICATION_VERSION } from "@/lib/changelog";
+import { gitOperationError, recordGitOperation } from "@/lib/git-operation-log";
 import { nextTagName, sortTagsDescending } from "@/lib/git-tags";
 import { isMacPlatform, isWindowsPlatform } from "@/lib/platform-key";
 import { revealNext } from "@/lib/typewriter";
@@ -55,6 +56,13 @@ type GitSummary = {
 
 type GitAction = "stage" | "unstage" | "discard" | "discard_all" | "commit" | "fetch" | "pull" | "push" | "continue" | "abort" | "set_remote_url" | "add_remote" | "remove_remote" | "create_tag" | "delete_tag" | "push_tag";
 type Action = GitAction | "select_remote" | "commit_and_push" | "summarize" | `bump_${VersionUpgradeLevel}`;
+
+const OPERATION_LABELS: Record<GitAction, string> = {
+  stage: "git.stage", unstage: "git.unstage", discard: "git.discard", discard_all: "git.discardAll",
+  commit: "git.commit", fetch: "git.fetch", pull: "git.pullMerge", push: "git.push", continue: "git.continue", abort: "git.abort",
+  set_remote_url: "gitLog.editRemote", add_remote: "git.addRemote", remove_remote: "gitLog.removeRemote",
+  create_tag: "git.createTag", delete_tag: "git.deleteTag", push_tag: "gitLog.pushTag",
+};
 
 function isRemoteAction(action: GitAction) {
   return action === "fetch" || action === "pull" || action === "push" || action === "push_tag";
@@ -111,7 +119,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const [pullRebase, setPullRebase] = useState(false);
   const [pullPrompt, setPullPrompt] = useState<PullPrompt | null>(null);
   const [pullFailure, setPullFailure] = useState<PullFailure | null>(null);
-  const [pullNotice, setPullNotice] = useState<{ cwd: string; backup: string } | null>(null);
   const [conflict, setConflict] = useState<{ cwd: string; path: string } | null>(null);
   const [pushPrompt, setPushPrompt] = useState<{ cwd: string; committed: boolean; remoteName: string } | null>(null);
   const [username, setUsername] = useState("");
@@ -135,7 +142,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const [versionPreview, setVersionPreview] = useState<{ cwd: string; level: VersionUpgradeLevel; data: VersionUpgradePreview } | null>(null);
   const activeCwd = useRef(cwd);
   useLayoutEffect(() => { activeCwd.current = cwd; }, [cwd]);
-  const [versionResult, setVersionResult] = useState<{ cwd: string; tag: string } | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const versionDialogRef = useRef<HTMLDivElement>(null);
   const pullRecoveryDialog = useRef<HTMLDialogElement>(null);
@@ -201,12 +207,10 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     setError(null);
     setPullPrompt(null);
     setPullFailure(null);
-    setPullNotice(null);
     setPushPrompt(null);
     setConflict(null);
     setVersionPreview(null);
     setModelUpgradeCwd(null);
-    setVersionResult(null);
   }, [cwd]);
 
   useEffect(() => { void refresh().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }, [refresh, historyMutation]);
@@ -219,10 +223,15 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     setBusy(action);
     setError(null);
     const firstAction = action === "commit_and_push" ? "commit" : action;
-    if (action === "pull") {
-      setPullNotice(null);
-      setPullFailure(null);
-    }
+    if (action === "pull") setPullFailure(null);
+    const label = firstAction === "pull" && extra.rebase ? "git.pullRebase" : OPERATION_LABELS[firstAction];
+    const remoteName = typeof extra.remoteName === "string" ? extra.remoteName : summary?.remoteName;
+    const paths = Array.isArray(extra.paths) ? extra.paths : [];
+    const target = typeof extra.tag === "string" ? extra.tag
+      : paths.length === 1 ? paths[0] as string
+      : paths.length > 1 ? t("gitLog.files", { count: paths.length })
+      : isRemoteAction(firstAction) || /remote/.test(firstAction) ? remoteName ?? undefined : undefined;
+    const operation = { label, target };
     const request = async (gitAction: GitAction, payload: Record<string, unknown> = {}) => {
       const credentialKind = summary?.credentialKind;
       const canUsePanelCredential = gitAction === "push_tag" ? summary?.remotePushMatchesFetch
@@ -242,11 +251,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
       ++statusRequest.current;
       setSummary(data);
       if (action === "commit_and_push" && data.remoteName) setPushPrompt({ cwd, committed: true, remoteName: data.remoteName });
-      if (action === "pull" && data.pullBackup) setPullNotice({ cwd, backup: data.pullBackup });
-      // 只在 Git 确认推送成功后清除对应版本标签的提示。
-      if (action === "push_tag") {
-        setVersionResult((result) => result?.cwd === cwd && extra.tag === result.tag ? null : result);
-      }
       if (action === "create_tag") {
         setNewTag("");
         setTagMessage("");
@@ -257,17 +261,18 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
       if (isRemoteAction(firstAction) && draft !== null) {
         setSecret(data.hasSavedCredential ? SAVED_CREDENTIAL_MASK : "");
       }
+      recordGitOperation(cwd, { ...operation, status: "success",
+        detail: action === "pull" && data.pullBackup ? t("git.pullRestored", { backup: data.pullBackup }) : undefined });
     } catch (reason) {
+      const detail = gitOperationError(reason, draft?.secret);
+      const authHint = summary?.credentialKind === "ssh" && /permission denied \(publickey\)/i.test(detail);
+      recordGitOperation(cwd, { ...operation, status: "failure", detail: authHint ? `${detail}\n${t("git.sshKeyAuthFailed")}` : detail });
       if (action === "push" && extra.previewToken) throw reason;
-      const detail = reason instanceof Error ? reason.message : String(reason);
       const recovery = action === "pull" && reason instanceof ApiJsonError
         ? (reason.body as { pullRecovery?: PullRecovery } | null)?.pullRecovery : undefined;
-      if (!recovery) setError(detail);
-      const current = await refresh().catch(() => undefined);
+      await refresh().catch(() => undefined);
       if (firstAction === "commit" || action === "pull") onChanged();
-      const firstConflict = current?.operation === "merge" ? current.mergeConflicts?.[0] : undefined;
       if (recovery) setPullFailure({ ...recovery, cwd, detail });
-      else if (action === "pull" && firstConflict) setError(null);
       return detail;
     } finally {
       setBusy(null);
@@ -310,27 +315,29 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
   const versionUpgrade = useCallback(async (level: VersionUpgradeLevel, preview?: VersionUpgradePreview) => {
     setBusy(`bump_${level}`);
     setError(null);
-    setVersionResult(null);
+    const label = `git.versionUpgrade.${level}`;
     try {
       const data = await upgradeProjectVersion(cwd, level, preview, modelUpgradeCwd === cwd);
+      if (preview) recordGitOperation(cwd, { label, status: "success", target: data.tag, detail: t("git.versionUpgradeDone", { tag: data.tag }) });
       if (activeCwd.current !== cwd) return;
       if (!preview) {
         setVersionPreview({ cwd, level, data });
       } else {
         setVersionPreview(null);
-        setVersionResult({ cwd, tag: data.tag });
         onChanged();
-        await refresh();
+        await refresh().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
       }
     } catch (reason) {
+      const detail = gitOperationError(reason);
+      if (preview) recordGitOperation(cwd, { label, status: "failure", detail });
       if (activeCwd.current !== cwd) return;
       setVersionPreview(null);
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (!preview) setError(detail);
       void refresh().catch(() => undefined);
     } finally {
       setBusy(null);
     }
-  }, [cwd, modelUpgradeCwd, onChanged, refresh]);
+  }, [cwd, modelUpgradeCwd, onChanged, refresh, t]);
 
   const summarizeCommitMessage = useCallback(async () => {
     setBusy("summarize");
@@ -518,7 +525,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
         )}
         <div className="git-panel-body" inert={Boolean(versionPreview)}>
           {error && <div role="alert" className="git-alert">{error}{sshAuthFailed && <div className="git-alert-detail">{t("git.sshKeyAuthFailed")}</div>}</div>}
-          {pullNotice?.cwd === cwd && <div role="status" className="git-hint">{t("git.pullRestored", { backup: pullNotice.backup.slice(0, 12) })}</div>}
           {pullFailure?.cwd === cwd && <div className="git-alert"><button type="button" className="git-btn" onClick={() => pullRecoveryDialog.current?.showModal()}>{t("git.pullRecoveryDetails")}</button></div>}
           {!summary && !error && <GitPanelSkeleton />}
           {summary?.gitAvailable === false && <div className="git-hint" role="alert">
@@ -604,7 +610,6 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
                 <input type="checkbox" checked={modelUpgradeCwd === cwd} disabled={Boolean(busy) || Boolean(versionPreview)} onChange={(event) => setModelUpgradeCwd(event.target.checked ? cwd : null)} /> {t("git.versionUpgradeUseModel")}
               </label>}
               {!desktop && <div className="git-hint">{t("git.versionUpgradeDesktopOnly")}</div>}
-              {versionResult?.cwd === cwd && <div role="status" className="git-note">{t("git.versionUpgradeDone", { tag: versionResult.tag })}</div>}
               {summary.tags.length === 0
                 ? <div className="git-hint">{t("git.noTags")}</div>
                 : <div className="git-file-list git-tag-list" role="region" aria-label={t("git.tags")} tabIndex={0}>{sortedTags.map((tag) => (

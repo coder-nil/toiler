@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ArrowLeft, GitBranch, GitCompareArrows, PanelLeft } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { ArrowLeft, GitBranch, GitCompareArrows, History, List, PanelLeft } from "lucide-react";
 import { useGitResource } from "@/hooks/useGitResource";
 import { useI18n } from "@/hooks/useI18n";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useTheme } from "@/hooks/useTheme";
 import { highlightDiffFile, type DiffSyntaxToken } from "@/lib/diff-syntax";
 import { getFileName } from "@/lib/file-paths";
+import { gitOperationEntries, subscribeGitOperations, type GitOperationEntry } from "@/lib/git-operation-log";
 import { workspaceDiffUrl, type GitDiffSelection } from "@/lib/git-workspace";
 import { CHAT_TOP_BAR_HEIGHT, getGitWorkspaceSplitBounds } from "@/lib/panel-layout";
 import { parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
@@ -18,8 +19,10 @@ import { GitPanel } from "./GitPanel";
 import { WorkspaceDiffNavigation } from "./WorkspaceDiffNavigation";
 import styles from "./GitWorkspace.module.css";
 
-const PANES = ["changes", "diff", "history"] as const;
+const LOWER_PANES = ["history", "log"] as const;
+const PANES = ["changes", "diff", ...LOWER_PANES] as const;
 type Pane = typeof PANES[number];
+const EMPTY_LOG: readonly GitOperationEntry[] = [];
 
 interface Props {
   cwd: string;
@@ -33,15 +36,24 @@ interface Props {
 }
 
 export function GitWorkspace({ cwd, sessionId, sidebarOpen, refreshKey, conflictEditorRef, onToggleSidebar, onClose, onChanged }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [selection, setSelection] = useState<GitDiffSelection | null>(null);
   const [pane, setPane] = useState<Pane>("changes");
+  const [lowerPane, setLowerPane] = useState<typeof LOWER_PANES[number]>("history");
+  const [historyTools, setHistoryTools] = useState<HTMLDivElement | null>(null);
+  const entries = useSyncExternalStore(subscribeGitOperations, () => gitOperationEntries(cwd), () => EMPTY_LOG);
+  const latestFailed = entries[0]?.status === "failure";
+  const logTime = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }), [locale]);
   const [refreshTarget, setRefreshTarget] = useState<HTMLDivElement | null>(null);
   const [historyMutation, setHistoryMutation] = useState(0);
   const [conflictTarget, setConflictTarget] = useState<HTMLDivElement | null>(null);
   const [showingConflict, setShowingConflict] = useState(false);
   const [regionHeight, setRegionHeight] = useState(0);
   const diffId = useId();
+  const changesId = useId();
+  const historyId = useId();
+  const logId = useId();
+  const paneIds = { changes: changesId, diff: diffId, history: historyId, log: logId };
   const body = useRef<HTMLDivElement>(null);
   const diffHeight = useRef(getGitWorkspaceSplitBounds(680).initial);
   const bounds = getGitWorkspaceSplitBounds(regionHeight || 680);
@@ -65,6 +77,17 @@ export function GitWorkspace({ cwd, sessionId, sidebarOpen, refreshKey, conflict
   }, [regions]);
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
+
+  function selectPane(name: Pane) {
+    setPane(name);
+    if (name === "history" || name === "log") setLowerPane(name);
+  }
+
+  function paneLabel(name: Pane) {
+    return <>{t(`gitWorkspace.${name}`)}{name === "log" && latestFailed && <>
+      <span className={styles.logDot} aria-hidden="true" /><span className="sr-only"> · {t("gitLog.latestFailed")}</span>
+    </>}</>;
+  }
 
   function showConflict() {
     setShowingConflict(true);
@@ -99,12 +122,12 @@ export function GitWorkspace({ cwd, sessionId, sidebarOpen, refreshKey, conflict
     </header>
     <div ref={body} className={styles.body} data-pane={pane}>
       <nav className={styles.navigation} aria-label={t("gitWorkspace.title")}>
-        {PANES.map((name) => <button type="button" key={name} data-workspace-tab={name} aria-pressed={name === pane} onClick={() => setPane(name)}>
-          {t(`gitWorkspace.${name}`)}
+        {PANES.map((name) => <button type="button" key={name} data-workspace-tab={name} aria-controls={paneIds[name]} aria-pressed={name === pane} onClick={() => selectPane(name)}>
+          {paneLabel(name)}
         </button>)}
       </nav>
       <div ref={regions} className={styles.regions} data-resizing={sizing.isResizing || undefined}>
-        <section className={styles.changes} aria-label={t("gitWorkspace.changes")}>
+        <section id={changesId} className={styles.changes} aria-label={t("gitWorkspace.changes")}>
           <header className={styles.paneBar}><h2>{t("gitWorkspace.changes")}</h2><div ref={setRefreshTarget} /></header>
           <GitPanel cwd={cwd} sessionId={sessionId} refreshTarget={refreshTarget} refreshButtonClassName={styles.iconButton}
             historyMutation={historyMutation} onClose={onClose} onChanged={onChanged} onSelectFile={selectFile} selectedFile={selection}
@@ -117,9 +140,35 @@ export function GitWorkspace({ cwd, sessionId, sidebarOpen, refreshKey, conflict
           <div ref={setConflictTarget} hidden={!showingConflict} className={styles.diffView} />
         </div>
         <div {...sizing.separatorProps} className={styles.separator} aria-controls={diffId} title={t("gitWorkspace.resizeDiff")} />
-        <div className={styles.history}>
-          <GitHistoryPanel cwd={cwd} refreshKey={refreshKey} onSelectFile={selectFile} selectedFile={selection}
-            onChanged={() => { setHistoryMutation((value) => value + 1); onChanged(); }} />
+        <div className={styles.lower} data-lower-pane={lowerPane}>
+          <div className={styles.lowerBar}>
+            <nav className={styles.lowerNavigation} aria-label={t("gitWorkspace.lowerNavigation")}>
+              {LOWER_PANES.map((name) => {
+                const Icon = name === "history" ? History : List;
+                return <button type="button" key={name} aria-controls={paneIds[name]} aria-pressed={name === lowerPane} onClick={() => selectPane(name)}>
+                  <Icon size={15} aria-hidden="true" />{paneLabel(name)}
+                </button>;
+              })}
+            </nav>
+            <div ref={setHistoryTools} className={styles.historyTools} hidden={lowerPane !== "history"} />
+          </div>
+          <div id={historyId} className={styles.history} hidden={lowerPane !== "history"}>
+            <GitHistoryPanel cwd={cwd} refreshKey={refreshKey} onSelectFile={selectFile} selectedFile={selection} toolbarTarget={historyTools}
+              onChanged={() => { setHistoryMutation((value) => value + 1); onChanged(); }} />
+          </div>
+          <section id={logId} className={styles.log} hidden={lowerPane !== "log"} tabIndex={0} aria-label={t("gitWorkspace.log")}>
+            {entries.length === 0 ? <p className={styles.hint}>{t("gitLog.empty")}</p> : <ol className={styles.logList}>
+              {entries.map((entry) => <li className={styles.logEntry} key={entry.id}>
+                <div className={styles.logHeader}>
+                  <time dateTime={new Date(entry.timestamp).toISOString()}>{logTime.format(entry.timestamp)}</time>
+                  <strong>{t(entry.label)}</strong>
+                  {entry.target && <code>{entry.target}</code>}
+                  <span className={styles.logStatus} data-status={entry.status}>{t(`gitLog.${entry.status}`)}</span>
+                </div>
+                {entry.detail && <p>{entry.detail}</p>}
+              </li>)}
+            </ol>}
+          </section>
         </div>
       </div>
     </div>

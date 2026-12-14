@@ -4,6 +4,7 @@ import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef
 import { ArrowDown, ArrowUp, ChevronsLeft, ChevronsRight, GitMerge, WandSparkles, X } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
 import { readApiJson } from "@/lib/api-json";
+import { gitOperationError, recordGitOperation } from "@/lib/git-operation-log";
 import { mergeTextForSave, normalizeMergeText, parseMergeDraft } from "@/lib/git-conflicts";
 import { planSimpleMerge, simpleMergeEdits } from "@/lib/git-simple-merge";
 import { GitMergeEditors, type MergeEditorHandle, type MergeHighlight } from "./GitMergeEditors";
@@ -106,6 +107,7 @@ export function GitConflictEditor({ cwd, path, branch, remaining, active, handle
     if (!file || busy || (!remove && (!ready || parsed.markers.length > 0))) return;
     setBusy(true);
     setError("");
+    const operation = { label: "gitLog.resolveConflict", target: path };
     try {
       const resolution = remove ? { kind: "delete" } : { kind: "text", content: mergeTextForSave(text, file.result) };
       const response = await fetch("/api/git/conflict", {
@@ -113,7 +115,9 @@ export function GitConflictEditor({ cwd, path, branch, remaining, active, handle
         body: JSON.stringify({ cwd, path, token: file.token, resolution }),
       });
       await onResolved(response);
+      recordGitOperation(cwd, { ...operation, status: "success" });
     } catch (reason) {
+      recordGitOperation(cwd, { ...operation, status: "failure", detail: gitOperationError(reason) });
       setError(reason instanceof Error ? reason.message : String(reason));
       setBusy(false);
     }
