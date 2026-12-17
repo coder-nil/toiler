@@ -74,3 +74,15 @@ export function buildChatRenderUnits(
 
   return units;
 }
+
+/**
+ * 一轮的过程组（思考 + 中间正文 + 工具调用）默认是否展开。
+ *
+ * 只有「落在转录末尾、且没有最终回答」的那一轮才默认展开——典型是刚被中止、
+ * 还没产出回答，保持展开方便回看它中止前做了什么。其余一律收起：被用户引导
+ * （steer）或新提问打断的前一轮，用户已把话题引到下一轮，旧过程应收进
+ * 「处理详情」，而不是摊在屏幕上。最终回答永远渲染在折叠组之外，不受这里影响。
+ */
+export function shouldExpandTurnProcess(endIdx: number, messageCount: number, hasFinalAnswer: boolean): boolean {
+  return endIdx >= messageCount && !hasFinalAnswer;
+}

@@ -169,13 +169,13 @@ impl LiveAgent {
         tasks.restore(restore_tasks(path, None));
         let queue_modes = settings.queue_modes();
 
-        // 系统提示词：preamble / tools / rules / skills / project_context / cwd + 语言指令。
+        // 系统提示词：role（含回复语言）/ tools / rules / skills / project_context / cwd。
         //
         // AGENTS.md 与技能都在这里读一次：它们是会话级常量，不必每轮重新发现。
         // 全局 AGENTS.md 从 toiler 自己的 agent 目录取（对应 pi 的 `~/.pi/agent`）。
         let prompt_inputs =
-            PromptInputs::load(cwd, &tool_names, &crate::paths::toiler_home(), trusted).await; // 默认英文：pi 的 `normalizeUiLocale` 对未知值也给 en。桌面前端打开会话后
-                                                                                               // 会发 `set_ui_locale`（它记得用户选的界面语言），这里随即换成中文文案。
+            PromptInputs::load(cwd, &tool_names, &crate::paths::toiler_home(), trusted).await;
+        // 桌面前端发来 `set_ui_locale` 后再按用户选的界面语言重算。
         let locale = Locale::En;
         let system_prompt = prompt_inputs.compose(locale);
 
@@ -838,9 +838,9 @@ impl LiveAgent {
 
     /// `{"type":"set_tools","toolNames":[…]}` → `null`（与 pi 同形）。
     ///
-    /// 空数组就是「全关」（pi 的工具预设 `none` / 普通对话模式）：此时提示词只剩
-    /// preamble、通用准则与 cwd。注册表本身不删工具 —— rpi 的 `set_tools` 会整张
-    /// 替换，所以把原有工具原样传回去，只换 active 集合。
+    /// 空数组就是工具预设「全关」：`<role>`、通用准则和项目上下文仍会发出。
+    /// 注册表本身不删工具 —— rpi 的 `set_tools` 会整张替换，所以把原有工具
+    /// 原样传回去，只换 active 集合。
     async fn set_tools(&self, command: &Value) -> Result<Value> {
         let requested: Vec<String> = command
             .get("toolNames")

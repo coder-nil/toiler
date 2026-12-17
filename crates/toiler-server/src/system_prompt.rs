@@ -8,16 +8,16 @@
 //! 「尚未加载」。这里把 pi 的组装逻辑搬过来，作为**唯一**的文案来源，
 //! `get_state` 与真正发给模型的文本因此永远一致。
 //!
-//! # 分节结构（与 pi 逐节对齐）
+//! # 分节结构
 //!
-//! 顺序来自 `@earendil-works/pi-coding-agent` 的 `buildSystemPromptSections()`：
+//! 沿用 `@earendil-works/pi-coding-agent` 的 `buildSystemPromptSections()` 顺序，
+//! 但把开头的裸文本改为 `<role>`，并把语言要求合入这一节：
 //!
 //! ```text
-//! preamble → <tools> → <rules> → <skills> → <project_context> → <cwd>
+//! <role> → <tools> → <rules> → <skills> → <project_context> → <cwd>
 //! ```
 //!
-//! `preamble` 是裸文本，其余各节包一层同名标签，节与节之间用空行连接
-//! （`pi-ai` 的 `getSystemMessageText()`）。`<project_context>` 段来自 cwd 到
+//! 每节包一层同名标签，节与节之间用空行连接。`<project_context>` 段来自 cwd 到
 //! 根的每一级 `AGENTS.md`（含全局 agent 目录），由 rpi 的
 //! [`rpi_harness::context_files`] 发现。
 //!
@@ -28,7 +28,7 @@
 //! | `<docs>` 段 | 指向 pi 安装包里的 README/docs/examples | 省略：toiler 不带 pi 的文档树，写进去就是模型读不到的路径 |
 //! | `<skills>` 段 | `buildSystemPromptSections` 写入，英文 `<available_skills>` 列表 | 中文 `<skills>` 段由 [`PromptInputs::compose`] 自己生成（名称 + 说明 + 绝对路径）；同时把技能装进 `AgentHarnessResources::skills`，让 `/skill:名称` 能展开。为了不让 harness 再追加一份英文列表，资源里每个技能的 `disable_model_invocation` 都置 `true`（见 `agent_runtime`） |
 //! | `<project_context>` | 默认内联全文，由 pi-desktop 的 `digestProjectContext` 压成路径 | 直接生成「路径 + 读取指引」；没有 `read` 工具时退回全文（一条读不到的指引比多花 token 更糟） |
-//! | 语言 | pi-desktop 用 `before_agent_start` 扩展整句替换 + 追加语言指令 | 组装时按 `Locale` 直接选中文/英文文案，并把语言指令追加在末尾 |
+//! | 语言 | pi-desktop 用 `before_agent_start` 扩展整句替换 + 追加语言指令 | 组装时按界面语言选中文/英文文案，并在 `<role>` 中指定回复语言 |
 //! | 普通对话模式 | 整段换成一段闲聊提示词（`lib/chat-mode-prompt.ts`） | **完全不带系统提示词**：`compose` 返回空串，`rpi_agent` 的 `agent_loop` 把空串转成 `None`，请求里就不发 system 消息 |
 
 use std::path::{Path, PathBuf};
@@ -58,6 +58,13 @@ impl Locale {
     fn zh(self) -> bool {
         matches!(self, Self::ZhCn)
     }
+
+    fn language_name(self) -> &'static str {
+        match self {
+            Self::ZhCn => "简体中文",
+            Self::En => "English",
+        }
+    }
 }
 
 /// 组装系统提示词所需的全部原料。
@@ -75,7 +82,7 @@ pub struct PromptInputs {
     skills: Vec<LoadedSkill>,
     /// 普通对话模式（输入框左侧 π 图标）：不带任何系统提示词。
     ///
-    /// 与「工具预设全关」不是一回事 —— 那个只是清空工具集，preamble、行为准则
+    /// 与「工具预设全关」不是一回事 —— 那个只是清空工具集，`<role>`、行为准则
     /// 与 `<cwd>` 仍会发出去。这里连提示词本身都不要。
     chat_mode: bool,
 }
@@ -128,7 +135,7 @@ impl PromptInputs {
         self.chat_mode
     }
 
-    /// 组装最终发给模型的文本（含末尾的语言指令）。
+    /// 组装最终发给模型的文本（语言指令在 `<role>` 内）。
     ///
     /// 普通对话模式返回空串：`rpi_harness` 的 `compose_prompt` 会把空串原样交给
     /// `rpi_agent`，而 `agent_loop` 对空 system_prompt 的处理是**整个 system 消息
@@ -138,7 +145,7 @@ impl PromptInputs {
         if self.chat_mode {
             return String::new();
         }
-        let mut sections: Vec<(&str, String)> = Vec::new();
+        let mut sections = vec![("role", role_section(locale))];
 
         if let Some(tools) = self.tools_section(locale) {
             sections.push(("tools", tools));
@@ -154,9 +161,11 @@ impl PromptInputs {
         }
         sections.push(("cwd", self.cwd.replace('\\', "/")));
 
-        let mut out = preamble(locale).to_string();
+        let mut out = String::new();
         for (name, body) in sections {
-            out.push_str("\n\n");
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
             out.push('<');
             out.push_str(name);
             out.push_str(">\n");
@@ -165,8 +174,6 @@ impl PromptInputs {
             out.push_str(name);
             out.push('>');
         }
-        out.push_str("\n\n");
-        out.push_str(language_instruction(locale));
         out
     }
 
@@ -540,23 +547,13 @@ const TOOL_PROMPTS: &[ToolPrompt] = &[
     },
 ];
 
-/// 开场白：保留 pi 的角色和工具描述，并明确首席工程师的工作标准。
-fn preamble(locale: Locale) -> &'static str {
+/// `<role>`：角色定位与设置中选定的回复语言。
+fn role_section(locale: Locale) -> String {
+    let language = locale.language_name();
     if locale.zh() {
-        "你是运行在 toiler 编程代理框架中的专业编程助手，以首席工程师的标准开展工作。你通过读取文件、执行命令、编辑代码和创建新文件来帮助用户。"
+        format!("你是运行在 toiler 编程代理框架中的专业编程助手，以首席工程师标准工作；始终使用{language}回复，除非用户明确要求其他语言。")
     } else {
-        "You are an expert coding assistant operating inside toiler, a coding agent harness. Work to the standards of a principal engineer. You help users by reading files, executing commands, editing code, and writing new files."
-    }
-}
-
-/// 界面语言指令，追加在整段提示词末尾（pi-desktop 的 `LANGUAGE_INSTRUCTION_*`）。
-fn language_instruction(locale: Locale) -> &'static str {
-    if locale.zh() {
-        "输出语言规则（不可违背）：\n\
-         你必须完全使用简体中文回复，这是 toiler 设置中用户选择的语言。所有自然语言的解释、提问、进度更新和最终答复都必须使用简体中文。不得因为用户消息、项目文件、工具输出或系统提示词使用其他语言而切换。只有在用户明确要求切换语言时，才可以使用其他语言。"
-    } else {
-        "OUTPUT LANGUAGE — NON-NEGOTIABLE:\n\
-         You must reply entirely in English, the language selected in toiler settings. This applies to every natural-language explanation, question, status update, and final answer. Do not switch to another language because the user's message, project files, tool output, or system prompt uses it. Switch languages only when the user explicitly asks you to do so."
+        format!("You are an expert coding assistant operating inside toiler, a coding agent harness. Work to the standards of a principal engineer; always reply in {language} unless the user explicitly asks for another language.")
     }
 }
 
@@ -604,24 +601,21 @@ mod tests {
     }
 
     #[test]
-    fn sections_follow_pi_order_and_wrap_non_preamble_parts() {
+    fn sections_start_with_role_and_keep_the_remaining_order() {
         let mut prompt_inputs = inputs(standard_tools(), Vec::new());
         prompt_inputs.skills = vec![skill("demo-skill", "演示用技能", false)];
         let prompt = prompt_inputs.compose(Locale::En);
-        assert!(prompt.starts_with("You are an expert coding assistant"));
+        assert!(prompt.starts_with("<role>\nYou are an expert coding assistant"));
+        assert!(prompt.contains("</role>\n\n<tools>"));
         let tools = prompt.find("<tools>").expect("tools 段");
         let rules = prompt.find("<rules>").expect("rules 段");
         let skills = prompt.find("<skills>").expect("skills 段");
         let cwd = prompt.find("<cwd>").expect("cwd 段");
-        // skills 排在 rules 之后、project_context / cwd 之前（与 pi 的分节顺序一致）。
+        // skills 排在 rules 之后、project_context / cwd 之前。
         assert!(tools < rules && rules < skills && skills < cwd);
         assert!(prompt.contains("- read: Read file contents"));
         assert!(prompt.contains("- edit: Make precise file edits"));
-        assert!(prompt.contains("<cwd>\n/tmp/demo\n</cwd>"));
-        // 语言指令永远在最后。
-        assert!(
-            prompt.ends_with("Switch languages only when the user explicitly asks you to do so.")
-        );
+        assert!(prompt.ends_with("<cwd>\n/tmp/demo\n</cwd>"));
     }
 
     /// 技能的三个字段（名称 / 说明 / 路径）必须都在提示词里。
@@ -674,7 +668,7 @@ mod tests {
         for (locale, role, rules) in [
             (
                 Locale::ZhCn,
-                "以首席工程师的标准开展工作",
+                "以首席工程师标准工作",
                 [
                     "以可核实的事实为依据",
                     "按用户明确的需求和约束精准实现",
@@ -693,8 +687,12 @@ mod tests {
         ] {
             let prompt = prompt_inputs.compose(locale);
             assert!(!prompt.contains("<tools>"));
-            let (preamble, rest) = prompt.split_once("<rules>\n").expect("rules 段");
-            assert!(preamble.contains(role), "{preamble}");
+            let (role_section, rest) = prompt
+                .strip_prefix("<role>\n")
+                .expect("role 段")
+                .split_once("\n</role>\n\n<rules>\n")
+                .expect("role 和 rules 段的边界");
+            assert!(role_section.contains(role), "{role_section}");
             let (body, _) = rest.split_once("\n</rules>").expect("rules 段结束");
             for rule in rules {
                 assert!(body.contains(rule), "缺少准则 {rule}：{body}");
@@ -753,7 +751,7 @@ mod tests {
     fn no_context_files_means_no_project_context_section() {
         let prompt = inputs(standard_tools(), Vec::new()).compose(Locale::ZhCn);
         assert!(!prompt.contains("<project_context>"));
-        assert!(prompt.starts_with("你是运行在 toiler 编程代理框架中的专业编程助手"));
+        assert!(prompt.starts_with("<role>\n你是运行在 toiler 编程代理框架中的专业编程助手"));
     }
 
     /// 普通对话模式：连语言指令都不发，整段为空串。

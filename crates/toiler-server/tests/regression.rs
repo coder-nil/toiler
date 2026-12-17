@@ -3167,7 +3167,10 @@ async fn draft_prompt_preview_does_not_create_a_session() {
     )
     .await;
     let prompt = preview.json()["systemPrompt"].clone();
-    assert!(prompt.as_str().unwrap().contains("<tools>"));
+    let preview_text = prompt.as_str().unwrap();
+    assert!(preview_text.starts_with("<role>\n"));
+    assert!(preview_text.contains("始终使用简体中文回复，除非用户明确要求其他语言。\n</role>"));
+    assert!(preview_text.contains("<tools>"));
     assert_eq!(state.json()["data"]["systemPrompt"], prompt);
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -6623,18 +6626,17 @@ async fn system_prompt_has_pi_sections_and_get_state_exposes_it() {
         .expect("set_ui_locale 必须返回 systemPrompt")
         .to_string();
     assert!(
-        prompt.starts_with("你是运行在 toiler 编程代理框架中的专业编程助手"),
-        "preamble 不对：{prompt}"
+        prompt.starts_with("<role>\n你是运行在 toiler 编程代理框架中的专业编程助手，以首席工程师标准工作；始终使用简体中文回复，除非用户明确要求其他语言。\n</role>\n\n"),
+        "role 不对：{prompt}"
     );
     assert!(prompt.contains("<tools>\n- read: 读取文件内容"), "{prompt}");
     assert!(prompt.contains("- bash: 执行 bash 命令"), "{prompt}");
     assert!(prompt.contains("<rules>\n- 使用 read 查看文件"), "{prompt}");
     assert!(prompt.contains("- 回答应简洁明了"), "{prompt}");
     assert!(
-        prompt.contains(&format!("<cwd>\n{cwd}\n</cwd>")),
-        "{prompt}"
+        prompt.ends_with(&format!("<cwd>\n{cwd}\n</cwd>")),
+        "cwd 之后不应再有独立的语言规则：{prompt}"
     );
-    assert!(prompt.contains("输出语言规则（不可违背）"), "{prompt}");
     // AGENTS.md：有 read 工具时只给路径，不内联正文
     assert!(prompt.contains("<project_context>"), "{prompt}");
     assert!(prompt.contains(&format!("- {cwd}/AGENTS.md")), "{prompt}");
@@ -6671,14 +6673,15 @@ async fn system_prompt_has_pi_sections_and_get_state_exposes_it() {
         .unwrap()
         .to_string();
     assert!(
-        english.starts_with("You are an expert coding assistant"),
+        english.starts_with("<role>\nYou are an expert coding assistant"),
         "{english}"
     );
     assert!(english.contains("- read: Read file contents"), "{english}");
     assert!(
-        english.contains("OUTPUT LANGUAGE — NON-NEGOTIABLE"),
+        english.contains("always reply in English unless the user explicitly asks for another language.\n</role>\n\n<tools>"),
         "{english}"
     );
+    assert!(english.ends_with("</cwd>"), "{english}");
 
     // 工具清单：`get_tools` 是工具预设面板的数据源（`getPresetFromTools`），
     // 之前没实现时面板拿不到任何工具。
@@ -7051,7 +7054,7 @@ async fn system_prompt_tags_own_their_lines_for_the_panel() {
 
     // 每类标签都必须以「整行就是 <tag>」的形式出现，且成对。
     let lines: Vec<&str> = prompt.lines().collect();
-    for tag in ["tools", "rules", "project_context", "cwd"] {
+    for tag in ["role", "tools", "rules", "project_context", "cwd"] {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
         let open_at = lines
@@ -7213,8 +7216,9 @@ async fn chat_mode_sends_no_system_prompt_and_no_tools() {
     assert_eq!(back_json["data"]["chatMode"], Value::Bool(false));
     let back_prompt = back_json["data"]["systemPrompt"].as_str().unwrap();
     assert!(
-        back_prompt.starts_with("你是运行在 toiler 编程代理框架中的专业编程助手"),
-        "切回去要恢复工作模式的提示词：{back_prompt}"
+        back_prompt.starts_with("<role>\n")
+            && back_prompt.contains("始终使用简体中文回复，除非用户明确要求其他语言。\n</role>"),
+        "切回去要恢复工作模式的角色和回复语言：{back_prompt}"
     );
     // AGENTS.md 重新回到 `<project_context>`（有 read 时压成路径）
     assert!(

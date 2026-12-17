@@ -157,7 +157,7 @@ compressedEntryIds?:[…], branchPreview?:{role?, text}}`，`depth` 上限 200�
 
 `set_ui_locale`（`{"type":"set_ui_locale","locale":"zh-CN"|"en"}`）返回
 `{systemPrompt}`。前端打开会话、切换界面语言都会发它，返回值直接刷新「系统提示词」
-面板；它同时把提示词换成对应语言（preamble / 工具说明 / 行为准则 / 语言指令）。
+面板；它同时把提示词换成对应语言，并在 `<role>` 内指定选定的回复语言。
 
 `get_state` 的响应里含 `systemPrompt`、`extensionStatuses`、`extensionWidgets`、
 `pendingUiRequests`，以及 `queuedMessages`。`queuedMessages` 是**文本数组**：
@@ -172,7 +172,7 @@ compressedEntryIds?:[…], branchPreview?:{role?, text}}`，`depth` 上限 200�
 
 `systemPrompt`、`extensionStatuses`、`extensionWidgets`、
 `pendingUiRequests` 的含义：`systemPrompt` 的值是**实际发给模型的那一份**提示词：
-`preamble → <tools> → <rules> → <skills> → <project_context> → <cwd>` 分节
+`<role> → <tools> → <rules> → <skills> → <project_context> → <cwd>` 分节
 （`system_prompt.rs`），与 pi 的 `effectiveSystemPrompt()` 同义。缺了它前端面板
 会一直显示「系统提示词尚未加载」，所以它是契约的一部分，不是可选字段。
 
@@ -207,13 +207,13 @@ compressedEntryIds?:[…], branchPreview?:{role?, text}}`，`depth` 上限 200�
 - **系统提示词变空串**。空串不是「一个空的 system 消息」：`rpi_agent` 的
   `agent_loop` 对空 system_prompt 发 `None`，请求里**完全没有 system 消息**。
   普通对话模式的语义就是「不带系统提示词」，包括 `<project_context>`
-  （AGENTS.md）与末尾的语言指令。
+  （AGENTS.md）与含回复语言的 `<role>`。
 
 `on: false` 时按请求体里的 `toolNames` 恢复工具集（前端带的是进普通对话模式前的
 预设，因为这份记忆只存在浏览器的 `localStorage`）并重算提示词。
 
 `get_state` 同时回报 `chatMode`，前端重开面板时靠它校正界面状态，不能只信
-`localStorage`。注意与「工具预设全关」的区别：后者只是工具为空，preamble、
+`localStorage`。注意与「工具预设全关」的区别：后者只是工具为空，`<role>`、
 行为准则与 `<cwd>` 仍会发出去，`systemPrompt` 是非空字符串。
 
 `extension_ui_response`（`{"type":"extension_ui_response","id":…,"value"|"confirmed"|"cancelled":true}`）

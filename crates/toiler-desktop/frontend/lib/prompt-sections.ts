@@ -14,14 +14,15 @@
  *
  * # 切分依据
  *
- * `crates/toiler-server/src/system_prompt.rs` 的 `compose()` 恒定产出：
- * 裸 preamble + 若干个独占整行的 `<tag>…</tag>` 块 + 裸的语言指令。
+ * `crates/toiler-server/src/system_prompt.rs` 的 `compose()` 产出由独占整行的
+ * `<tag>…</tag>` 分节组成的提示词，开头是 `<role>`。
  * 只认 `KNOWN_TAGS` 白名单：内联 AGENTS.md 正文里出现 `<div>` 之类时按普通
  * 文本处理，绝不会被误认成新的一节。
  */
 
 /** 节标签名。由后端组装，新增标签要同时加进这里才有颜色与标题。 */
 const KNOWN_TAGS = new Set([
+  "role",
   "tools",
   "rules",
   "project_context",
@@ -56,9 +57,8 @@ export interface PromptSection {
   /** 节正文里**不属于任何子节**的部分，首尾空行已去掉，行首缩进一字不动。 */
   body: string;
   /**
-   * 裸文本段的语义只能靠位置推断：顶层的第一段是 preamble（概述），其余是追加在
-   * 末尾的语言指令；嵌在区块里的裸文本是那个区块的引导语（note）。
-   * 这与 `compose()` 的拼装顺序一一对应。
+   * 兼容旧提示词：顶层的第一段裸文本是 preamble（角色），其余是 epilogue；
+   * 嵌在区块里的裸文本是那个区块的引导语（note）。
    */
   role: PromptSectionRole;
   /**

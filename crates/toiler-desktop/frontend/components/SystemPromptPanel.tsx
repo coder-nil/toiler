@@ -17,8 +17,7 @@ import styles from "./SystemPromptPanel.module.css";
  * 两个视图，分工是「读」与「核」：
  *
  * - **分节**（默认）：按后端的分节结构拆成卡片，每类标签一种色，长清单渲染成
- *   条目行。提示词是「一段 preamble + 几个命名区块 + 一段语言指令」，区块名本身
- *   就是导航结构，平铺成一坨的话每次都得从头读。
+ *   条目行。从 `<role>` 开始的区块名本身就是导航结构，避免每次都要从头读。
  * - **原文**：逐字打印，供核对「面板显示的就是实际发出去的」。
  *
  * # 为什么不是 Markdown 渲染
@@ -51,6 +50,7 @@ type PromptView = "sections" | "raw";
  * 浅色/深色主题各自有对应的可读值。
  */
 const SECTION_TONE: Record<string, { tone: string; labelKey: string }> = {
+  role: { tone: "muted", labelKey: "system.section.preamble" },
   tools: { tone: "accent", labelKey: "system.section.tools" },
   rules: { tone: "star", labelKey: "system.section.rules" },
   project_context: { tone: "live", labelKey: "system.section.project_context" },

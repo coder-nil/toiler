@@ -5,7 +5,7 @@ import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecuti
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasDisplayableProcessMessage, splitFinalAssistantBlocks } from "@/lib/message-display";
-import { buildChatRenderUnits, type ChatRenderUnit } from "@/lib/chat-render-units";
+import { buildChatRenderUnits, shouldExpandTurnProcess, type ChatRenderUnit } from "@/lib/chat-render-units";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import type { FileOpenLocation } from "@/lib/file-links";
 import { MessageView } from "./MessageView";
@@ -874,7 +874,7 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
                   const processGroup = (
                     <ProcessDetailsGroup
                       messageCount={processCount}
-                      defaultExpanded={!finalAnswerMessage}
+                      defaultExpanded={shouldExpandTurnProcess(endIdx, messages.length, Boolean(finalAnswerMessage))}
                       t={t}
                       toolCallCount={countToolCalls(messages, visibleProcessIndices) + countToolCallBlocks(finalSplit.processBlocks)}
                     >
