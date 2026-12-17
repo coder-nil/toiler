@@ -84,6 +84,180 @@ fn upstream(
 }
 
 #[tokio::test]
+async fn custom_messages_provider_keeps_its_id_and_sends_configured_auth() {
+    // ModelsConfig 的「测试连接」和已保存目录必须走同一套 Messages 鉴权。
+    let root = fixture();
+    let state = state(&root);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = axum::Router::new().route(
+        "/v1/messages",
+        axum::routing::post(
+            |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                if body["model"] == "qwen4-35b-a3b-ultra" {
+                    assert_eq!(headers["authorization"], "Bearer test-token");
+                    assert!(!headers.contains_key("x-api-key"));
+                    assert_eq!(headers["x-gateway"], "gateway");
+                    assert_eq!(headers["x-example"], "model");
+                } else {
+                    assert_eq!(body["model"], "other-test-model");
+                    assert_eq!(headers["x-api-key"], "test-key");
+                    assert!(!headers.contains_key("authorization"));
+                }
+                assert_eq!(headers["anthropic-version"], "2023-06-01");
+                if body["stream"] == true {
+                    axum::response::IntoResponse::into_response((
+                        [("content-type", "text/event-stream")],
+                        concat!(
+                            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+                            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n",
+                            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+                            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                        ),
+                    ))
+                } else {
+                    // rpi 可以通过环境变量切成非流式；此用例只约束鉴权与路由。
+                    axum::response::IntoResponse::into_response(axum::Json(json!({
+                        "id":"msg_1", "type":"message", "role":"assistant", "model":"test",
+                        "content":[{"type":"text","text":"OK"}], "stop_reason":"end_turn",
+                        "usage":{"input_tokens":1,"output_tokens":1}
+                    })))
+                }
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let config = json!({"providers":{
+        "uip-Qwen4": {
+            "api":"anthropic-messages", "baseUrl":base_url, "apiKey":"",
+            "headers":{"Authorization":"Bearer test-token","X-Gateway":"gateway","X-Example":"provider"},
+            "models":[{"id":"qwen4-35b-a3b-ultra","headers":{"x-example":"model"}}]
+        },
+        "other-messages": {
+            "api":"anthropic-messages", "baseUrl":base_url, "apiKey":"test-key",
+            "models":[{"id":"other-test-model"}]
+        }
+    }});
+    state.models_file().write(&config).unwrap();
+    state.reload_catalog_from_models_file().await.unwrap();
+    let catalog = state.catalog();
+
+    for (id, provider) in config["providers"].as_object().unwrap() {
+        let model = &provider["models"][0];
+        let (status, result) = call(
+            &state,
+            "POST",
+            "/api/models-config/test",
+            Some(json!({"providerName":id,"provider":provider,"model":model})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["responseText"], "OK");
+
+        let runtime = catalog.providers.iter().find(|p| p.id() == id).unwrap();
+        let model = catalog
+            .model_for(id, model["id"].as_str().unwrap())
+            .unwrap();
+        let reply = toiler_server::oneshot::complete(
+            runtime.clone(),
+            model,
+            None,
+            "Hello".to_string(),
+            256,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, "OK");
+    }
+
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn custom_chat_completions_accepts_header_only_auth() {
+    // 连接测试和保存后的目录都必须保留网关的 Authorization，而不是替换成空 Bearer。
+    let root = fixture();
+    let state = state(&root);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(
+            |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                if body["model"] == "header-model" {
+                    assert_eq!(headers["authorization"], "Bearer gateway-token");
+                    assert_eq!(headers["x-gateway"], "custom");
+                    assert_eq!(headers["x-example"], "model");
+                } else {
+                    assert_eq!(body["model"], "key-model");
+                    assert_eq!(headers["authorization"], "Bearer standard-key");
+                }
+                assert_eq!(body["stream"], true);
+                (
+                    [("content-type", "text/event-stream")],
+                    concat!(
+                        "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ),
+                )
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let config = json!({"providers":{
+        "gateway-headers": {
+            "api":"openai-completions", "baseUrl":base_url, "apiKey":"",
+            "headers":{"Authorization":"Bearer gateway-token","X-Gateway":"custom","X-Example":"provider"},
+            "models":[{"id":"header-model","headers":{"x-example":"model"}}]
+        },
+        "gateway-key": {
+            "api":"openai-completions", "baseUrl":base_url, "apiKey":"standard-key",
+            "models":[{"id":"key-model"}]
+        }
+    }});
+    state.models_file().write(&config).unwrap();
+    state.reload_catalog_from_models_file().await.unwrap();
+    let catalog = state.catalog();
+    for (id, provider) in config["providers"].as_object().unwrap() {
+        let model = &provider["models"][0];
+        let (status, result) = call(
+            &state,
+            "POST",
+            "/api/models-config/test",
+            Some(json!({"providerName":id,"provider":provider,"model":model})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["responseText"], "OK");
+
+        let runtime = catalog.providers.iter().find(|p| p.id() == id).unwrap();
+        let model = catalog
+            .model_for(id, model["id"].as_str().unwrap())
+            .unwrap();
+        let reply = toiler_server::oneshot::complete(
+            runtime.clone(),
+            model,
+            None,
+            "Hello".to_string(),
+            256,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, "OK");
+    }
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn refresh_fetches_real_models_preserves_user_configuration_and_scope() {
     // ModelsConfig 的 API Key 详情刷新后，EnabledModelsPicker 和对话模型列表都要更新。
     let root = fixture();

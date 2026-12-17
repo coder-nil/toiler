@@ -614,9 +614,16 @@ pub async fn test(
     let Some(model_ref) = catalog.model_for(&provider_name, &model_id) else {
         return test_error(&format!("Model not found: {provider_name}/{model_id}"));
     };
-    let Some(api_key) = resolve_api_key(&state, &provider_name, provider) else {
+    let api_key = resolve_api_key(&state, &provider_name, provider);
+    // Messages 和 Chat Completions 支持只通过请求头鉴权，由实际 provider 检查凭据。
+    if api_key.is_none()
+        && !matches!(
+            model_ref.api,
+            rpi_ai::Api::AnthropicMessages | rpi_ai::Api::OpenaiCompletions
+        )
+    {
         return test_error(&format!("No API key found for \"{provider_name}\""));
-    };
+    }
     let Some(runtime) = catalog
         .providers
         .iter()
@@ -630,7 +637,7 @@ pub async fn test(
     let result = crate::oneshot::complete(
         runtime,
         model_ref,
-        Some(api_key),
+        api_key,
         "Reply with OK only.".to_string(),
         16,
         std::time::Duration::from_secs(20),

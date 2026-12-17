@@ -37,6 +37,10 @@ Git 面板可执行补丁、次要或主要版本升级。除内置规则外，�
 
 当前限制：MCP 面板可维护配置与探活，但不会加载 MCP 服务器或把工具注入会话；订阅 OAuth 仅实现 Qoder CN。兼容性细节见 [接口契约](./docs/contracts/README.md)。
 
+**自定义 Messages 网关**：供应商的 API 选 `anthropic-messages`，Base URL 填 `/v1/messages` 之前的部分（例如 `https://api.example.com`），Toiler 会补上 `/v1/messages`。若网关使用 Bearer 鉴权，将 API Key 留空，然后在 Headers 中添加 `Authorization: Bearer <API Key>`；默认的 Anthropic API Key 鉴权仍使用单独的 API Key 字段。
+
+**自定义 Chat Completions 网关**：供应商的 API 选 `openai-completions`，Base URL 通常填 `https://api.example.com/v1`，Toiler 会补上 `/chat/completions`。标准 Bearer 鉴权直接填写 API Key 即可；若要自行填写 `Authorization` 或 `x-api-key` 等鉴权头，请在 Headers 中配置并将 API Key 留空。
+
 ## 数据与 pi 兼容性
 
 Toiler 默认使用独立的数据目录：

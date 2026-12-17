@@ -7,10 +7,10 @@
 //! |---|---|
 //! | `openai-responses` | `OpenAiResponsesProvider` |
 //! | `openai-completions` | `OpenAiCompletionsProvider` |
-//! | `anthropic-messages` | `AnthropicProvider` |
+//! | `anthropic-messages` | `AnthropicProvider`（保留自定义供应商 ID） |
 //! | 其它 | 跳过（记 warn） |
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result};
 use rpi_ai::{
@@ -248,6 +248,10 @@ impl ModelCatalog {
                 // `thinkingLevelMap` 必须解析进来：`supported_thinking_levels()`
                 // 靠它决定剔除哪些等级；丢掉它就会把 `null`（不支持）当成支持。
                 model.thinking_level_map = parse_thinking_level_map(def.get("thinkingLevelMap"));
+                // 两种协议都允许网关通过自定义头鉴权；模型级同名头覆盖供应商级头。
+                if matches!(model.api, Api::AnthropicMessages | Api::OpenaiCompletions) {
+                    model.headers = merge_model_headers(cfg, &def);
+                }
 
                 let mut input_labels = Vec::new();
                 if let Some(input) = def.get("input").and_then(Value::as_array) {
@@ -299,18 +303,19 @@ impl ModelCatalog {
                 "openai-completions" => Some(Arc::new(
                     OpenAiCompletionsProvider::with_models_without_env_api_key(
                         provider_id.clone(),
-                        Some(api_key),
+                        (!api_key.is_empty()).then_some(api_key),
                         http.clone(),
                         provider_models,
                     ),
                 )),
-                "anthropic-messages" => Some(Arc::new(
-                    AnthropicProvider::with_models_without_env_api_key(
-                        Some(api_key),
+                "anthropic-messages" => Some(Arc::new(crate::remote_models::NamedProvider {
+                    id: provider_id.clone(),
+                    inner: Arc::new(AnthropicProvider::with_models_without_env_api_key(
+                        (!api_key.is_empty()).then_some(api_key),
                         http.clone(),
                         provider_models,
-                    ),
-                )),
+                    )),
+                })),
                 _ => None,
             };
             if let Some(p) = provider {
@@ -400,13 +405,7 @@ impl ModelCatalog {
         }
         self.entries.extend(extra.entries);
         self.models.extend(extra.models);
-        self.providers
-            .extend(extra.providers.into_iter().map(|inner| {
-                Arc::new(crate::remote_models::NamedProvider {
-                    id: provider_id.to_string(),
-                    inner,
-                }) as Arc<dyn Provider>
-            }));
+        self.providers.extend(extra.providers);
         self
     }
 
@@ -535,6 +534,16 @@ fn parse_thinking_level_map(raw: Option<&Value>) -> Option<ThinkingLevelMap> {
     } else {
         Some(map)
     }
+}
+
+fn merge_model_headers(provider: &Value, model: &Value) -> Option<BTreeMap<String, String>> {
+    let headers: BTreeMap<_, _> = [provider, model]
+        .into_iter()
+        .filter_map(|config| config.get("headers").and_then(Value::as_object))
+        .flatten()
+        .filter_map(|(name, value)| Some((name.to_ascii_lowercase(), value.as_str()?.to_owned())))
+        .collect();
+    (!headers.is_empty()).then_some(headers)
 }
 
 fn api_from_config(api: &str) -> Option<Api> {
