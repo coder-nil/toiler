@@ -18,11 +18,11 @@ Windows 构建后先移除 MSI 文件名末尾的默认 `_en-US` 标签，统一
 
 随后执行 `tools/release/scan-windows.ps1`：
 
-1. 确认 Defender 服务与反病毒能力可用，更新病毒库并输出版本。
+1. 确认 Defender 服务与反病毒能力可用。`Update-MpSignature` 首次失败后最多重试两次；仍失败则改用 `MpCmdRun -SignatureUpdate -MMPC` 直接从微软更新。更新后重新检查 Defender 状态并输出病毒库版本。
 2. 扫描真实 `toiler-desktop.exe` 和两种安装包，不自动修复扫描目标，不修改实时防护设置。
 3. 扫描失败、检测到威胁或产物缺失时阻止上传与后续 Release。
 
-若 GitHub runner 的 Defender 不可用或病毒库更新失败，任务也会失败，不能静默跳过。CI 扫描只代表该环境与该病毒库下的结果，不覆盖所有云端判定、终端策略或后续病毒库变化。
+若 GitHub runner 的 Defender 不可用、无法确认病毒库版本，或两种更新方式都失败，任务也会失败，不会跳过扫描或使用旧病毒库继续发布。CI 扫描只代表该环境与该病毒库下的结果，不覆盖所有云端判定、终端策略或后续病毒库变化。
 
 Release 附带 `SHA256SUMS.txt`，在 Windows 可用以下命令核对下载文件：
 
