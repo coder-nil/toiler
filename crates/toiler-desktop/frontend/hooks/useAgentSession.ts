@@ -1339,12 +1339,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       case "prompt_done":
         {
+          // Rust 的终态帧表示整个后台请求（包括排队续跑）已结束。
+          const agentSettled = event.agentSettled === true;
+          if (agentSettled && !agentRunningRef.current) break;
           const runId = promptRunIdRef.current;
           const promptWasPending = rpcPromptPendingRef.current;
           rpcPromptPendingRef.current = false;
           optimisticUserMessageKeyRef.current = null;
-          const firstNotification = notifyPromptStage(runId);
-          if (!promptWasPending && !firstNotification) break;
+          if (agentSettled && !promptWasPending) {
+            // 其他客户端发起的运行没有本地 promptRunId，按实际运行阶段通知。
+            if (sdkAgentActiveRef.current) notifyAgentEnd();
+          } else {
+            const firstNotification = notifyPromptStage(runId);
+            if (!promptWasPending && !firstNotification) break;
+          }
+          if (agentSettled) {
+            sdkAgentActiveRef.current = false;
+            setIsCompacting(false);
+          }
 
           const sid = sessionIdRef.current;
           if (sid) {
@@ -1361,9 +1373,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               }).catch(() => {});
             }
           }
-          // An extension-injected agent may already have started before the
-          // command's prompt_done. Keep that active stage visible and let its
-          // agent_settled event perform the next completion transition.
+          // 旧协议的 prompt_done 只结束命令；扩展可能已启动另一个阶段。
+          // Rust 的终态帧则可以直接把输入框切回空闲。
           if (!sdkAgentActiveRef.current) {
             settleUiStage();
             if (sid) scheduleEventStreamClose(sid);

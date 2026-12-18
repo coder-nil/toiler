@@ -7418,8 +7418,8 @@ async fn queued_messages_are_text_arrays_and_clear_queue_round_trips() {
     std::fs::remove_dir_all(&project).ok();
 }
 
-/// `ChatInput` 只按 `queue_update` 刷新排队条：后续消息开始处理时就应消失，
-/// 即使它的回复尚未返回，也不能把仍在排队的消息一起清掉。
+/// `ChatInput` 按 `queue_update` 刷新排队条：后续消息开始处理时就应消失，
+/// 不能把仍在排队的消息一起清掉，也不能在 `prompt_done` 之前切回普通发送。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn follow_up_leaves_visible_queue_before_its_reply_finishes() {
     use std::sync::Arc;
@@ -7493,6 +7493,7 @@ async fn follow_up_leaves_visible_queue_before_its_reply_finishes() {
                 if matches(&event) {
                     return event;
                 }
+                assert_ne!(event["type"], "prompt_done", "在等{label}时提前收到终态");
             }
         })
         .await
@@ -7597,10 +7598,28 @@ async fn follow_up_leaves_visible_queue_before_its_reply_finishes() {
     }
 
     replies.add_permits(1);
-    wait_event(&mut events, "整轮结束帧", |event| {
+    wait_event(&mut events, "agent_end", |event| {
         event["type"] == "agent_end"
     })
     .await;
+    let done = wait_event(&mut events, "整轮终态帧", |event| {
+        event["type"] == "prompt_done"
+    })
+    .await;
+    assert_eq!(done, json!({"type": "prompt_done", "agentSettled": true}));
+    let idle = call(router.clone(), "GET", &url, None, &[]).await;
+    assert_eq!(idle.json(), json!({"running": false}));
+
+    // 恢复普通发送后能继续新一轮，不会收到上一轮残留的终态帧。
+    let prompt = json!({"type": "prompt", "message": "下一轮"}).to_string();
+    let sent = call(router.clone(), "POST", &url, Some(&prompt), &[]).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    wait_event(&mut events, "下一轮开始帧", |event| {
+        event["type"] == "agent_start"
+    })
+    .await;
+    replies.add_permits(1);
+    wait_event(&mut events, "下一轮终态帧", |event| event == &done).await;
     drop(events);
     state.live().remove(sid).await;
     std::fs::remove_dir_all(dir).unwrap();

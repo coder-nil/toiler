@@ -15,7 +15,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use anyhow::{Context, Result};
@@ -52,7 +51,8 @@ pub struct LiveAgent {
     events: broadcast::Sender<Value>,
     /// 让命令与投递事件按同一顺序取快照和广播，避免旧队列覆盖新队列。
     queue_updates: tokio::sync::Mutex<()>,
-    running: Arc<AtomicBool>,
+    /// 排队请求也可能与上一轮收尾重叠；只有最后一个后台请求退出才通知空闲。
+    pending_prompts: Mutex<usize>,
     /// 当前模型。`set_model` 会在运行中替换它，所以不是不可变字段。
     model: Mutex<rpi_ai::Model>,
     thinking_level: Mutex<rpi_ai::ThinkingLevel>,
@@ -263,7 +263,7 @@ impl LiveAgent {
             lane,
             events,
             queue_updates: tokio::sync::Mutex::new(()),
-            running: Arc::new(AtomicBool::new(false)),
+            pending_prompts: Mutex::new(0),
             model: Mutex::new(model),
             thinking_level: Mutex::new(thinking_level),
             catalog: std::sync::RwLock::new(catalog.clone()),
@@ -297,7 +297,19 @@ impl LiveAgent {
     }
 
     pub fn is_streaming(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
+        *self.pending_prompts.lock().expect("pending prompts") > 0
+    }
+
+    fn finish_prompt(&self) {
+        let mut pending = self.pending_prompts.lock().expect("pending prompts");
+        *pending -= 1;
+        if *pending == 0 {
+            // 与登记新请求使用同一把锁，避免在新一轮开始后才发出上一轮的终态。
+            let _ = self
+                .events
+                .send(json!({ "type": "prompt_done", "agentSettled": true }));
+            self.notify_running_changed();
+        }
     }
 
     /// 换掉本会话持有的模型目录副本（设置页保存 `models.json` 后调）。
@@ -344,7 +356,7 @@ impl LiveAgent {
                 // 排队顺序与语义都不对（见 `docs/contracts/README.md`）。
                 let deliver_as = streaming_delivery(command);
                 let this = Arc::clone(self);
-                this.running.store(true, Ordering::Relaxed);
+                *this.pending_prompts.lock().expect("pending prompts") += 1;
                 tokio::spawn(async move {
                     let result = this
                         .lane
@@ -357,12 +369,6 @@ impl LiveAgent {
                         )
                         .await;
                     let queued = matches!(result, Ok(SendMessageResult::Queued { .. }));
-                    // 运行中排队时这一轮**没有**开起来：此时清 running 会让
-                    // `GET /api/agent/{id}` 报 idle，前端连排队条一起清空。
-                    if !queued {
-                        this.running.store(false, Ordering::Relaxed);
-                        this.notify_running_changed();
-                    }
                     // 入队或整轮收尾时同步队列；轮中的出队由投递事件单独通知。
                     this.broadcast_queue_update().await;
                     tracing::info!(
@@ -379,6 +385,7 @@ impl LiveAgent {
                         }));
                         let _ = this.events.send(json!({ "type": "agent_end" }));
                     }
+                    this.finish_prompt();
                 });
                 Ok(json!({ "accepted": true }))
             }
@@ -405,9 +412,8 @@ impl LiveAgent {
                 Ok(json!({ "steering": steering, "followUp": follow_up }))
             }
             "abort" => {
-                self.running.store(false, Ordering::Relaxed);
                 let _ = self.lane.abort().await;
-                self.notify_running_changed();
+                // 后台 prompt 还可能在收尾，由最后退出的请求广播终态。
                 // abort 会把队列里的 steer/follow-up 回收掉，排队条得跟着清。
                 self.broadcast_queue_update().await;
                 Ok(json!({ "accepted": true }))
@@ -884,7 +890,6 @@ impl LiveAgent {
     }
 
     pub async fn shutdown(&self) {
-        self.running.store(false, Ordering::Relaxed);
         let _ = self.lane.abort().await;
     }
 }

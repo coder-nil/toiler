@@ -286,6 +286,9 @@ v3 文件里没有 leaf 记录（pi 也没有）：只挪内存指针，重开�
    `agent_runtime::RetryNotice` 配对：重试后首个正常助手 `message_end` → `success:true`；
    整轮 `agent_end` 仍未恢复 → `success:false` + `finalError`。
    失败那次尝试自己的 `message_end` 不收尾（后面可能还跟着下一次重试）。
+3.7 整轮结束：`{"type":"prompt_done","agentSettled":true}`。后台对话与续跑已结束，
+   会话已恢复空闲；期间仅入队的请求不会提前触发这帧。桌面端据此立即恢复普通发送按钮，
+   不以 `agent_end`（可能仍有后续阶段）作为空闲信号，也不必等待状态轮询。
 4. 启动失败：`{"type":"startup_error","errorMessage":"Failed to start agent: …"}` 后关闭
 
 会话不存在：`404 Session not found`；请求已中断：`204`。
