@@ -986,7 +986,7 @@ pub fn staged_diff(root: &Path) -> Result<String, GitError> {
     if repository_root(root).is_none() {
         return Err(err("Not a Git repository"));
     }
-    let raw = run_git(
+    let mut raw = run_git(
         root,
         &[
             "diff",
@@ -1001,11 +1001,13 @@ pub fn staged_diff(root: &Path) -> Result<String, GitError> {
     if raw.trim().is_empty() {
         return Err(err("No staged changes to summarize"));
     }
-    Ok(if raw.len() > 60_000 {
-        raw[..60_000].to_string()
-    } else {
-        raw
-    })
+    // 保留字节上限，但切在多字节字符中间会 panic，导致发布版退出。
+    let mut end = raw.len().min(60_000);
+    while !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    raw.truncate(end);
+    Ok(raw)
 }
 
 /// 仓库里的一个 worktree。
@@ -2213,6 +2215,33 @@ mod tests {
                 "HEAD:refs/heads/main",
             ],
         );
+    }
+
+    #[test]
+    fn staged_diff_truncates_at_utf8_boundary() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["config", "core.abbrev", "12"]);
+        let path = root.join("staged.txt");
+        std::fs::write(&path, "placeholder\n").unwrap();
+        git(root, &["add", "--", "staged.txt"]);
+        let diff_header = staged_diff(root).unwrap().find("+placeholder").unwrap() + 1;
+
+        for (text, char_start, expected_len, last_char) in [
+            ('中', 59_998, 59_998, 'a'),
+            ('😀', 59_999, 59_999, 'a'),
+            ('中', 59_997, 60_000, '中'),
+        ] {
+            // 把多字节字符放在上限两侧，分别验证截掉半个字符和保留完整字符。
+            let padding = "a".repeat(char_start - diff_header);
+            std::fs::write(&path, format!("{padding}{text}suffix\n")).unwrap();
+            git(root, &["add", "--", "staged.txt"]);
+
+            let diff = staged_diff(root).unwrap();
+            assert_eq!(diff.len(), expected_len);
+            assert!(diff.ends_with(last_char));
+        }
     }
 
     #[test]
