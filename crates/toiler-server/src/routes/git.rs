@@ -2,7 +2,7 @@
 //!
 //! | route | 行为 |
 //! |---|---|
-//! | `GET  /api/git?cwd=` | 完整仓库状态（分支/标签/上游/增删/未跟踪…） |
+//! | `GET  /api/git?cwd=` | 完整仓库状态；`progressive=true` 按帧返回本地状态和行数 |
 //! | `POST /api/git` | 白名单动作（含 Toiler 的标签和远端管理扩展），返回操作后的状态 |
 //! | `GET  /api/git/status?cwd=` | 只要「变更文件 + 增删行数」 |
 //! | `GET  /api/git/diff?cwd=&path=` | 单文件补丁 |
@@ -46,6 +46,8 @@ pub struct PanelCwdQuery {
     remote_name: Option<String>,
     #[serde(default)]
     local_only: bool,
+    #[serde(default)]
+    progressive: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -70,6 +72,9 @@ pub async fn status(
         Ok(path) => path,
         Err((status, message)) => return git_error(status, &message),
     };
+    if query.progressive {
+        return progressive_status(cwd, query.remote_name);
+    }
     match blocking_plain(move || {
         gitsvc::panel_status(&cwd, !query.local_only, query.remote_name.as_deref())
     })
@@ -78,6 +83,33 @@ pub async fn status(
         Ok(value) => Json(value).into_response(),
         Err(message) => git_error(500, &message),
     }
+}
+
+fn progressive_status(cwd: PathBuf, remote_name: Option<String>) -> Response {
+    let started = std::time::Instant::now();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    tokio::task::spawn_blocking(move || {
+        let stats = gitsvc::panel_status_progressive(&cwd, remote_name.as_deref(), |summary| {
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis(),
+                "Git 侧栏本地状态就绪"
+            );
+            tx.blocking_send(json!({ "type": "summary", "data": summary }))
+                .is_ok()
+        });
+        if let Some(stats) = stats {
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis(),
+                "Git 侧栏行数统计就绪"
+            );
+            let _ = tx.blocking_send(json!({ "type": "lineStats", "data": stats }));
+        }
+    });
+    ndjson(async_stream::stream! {
+        while let Some(frame) = rx.recv().await {
+            yield Ok(bytes::Bytes::from(format!("{frame}\n")));
+        }
+    })
 }
 
 /// `POST /api/git` —— 动作。

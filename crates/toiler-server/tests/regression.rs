@@ -4168,6 +4168,26 @@ async fn git_panel_local_only_skips_fetch_without_changing_summary() {
     assert_eq!(local["changes"]["additions"], 3);
     assert_eq!(local["changes"]["deletions"], 1);
 
+    // 首屏即使未传 localOnly 也只读本地引用，且先发清单、再发行数。
+    let streamed = get(router.clone(), &format!("{url}&progressive=true")).await;
+    assert_eq!(streamed.status, StatusCode::OK, "{}", streamed.text());
+    let frames: Vec<serde_json::Value> = streamed
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut partial = local.clone();
+    partial["changes"]["additions"] = serde_json::Value::Null;
+    partial["changes"]["deletions"] = serde_json::Value::Null;
+    assert_eq!(
+        frames,
+        vec![
+            json!({ "type": "summary", "data": partial }),
+            json!({ "type": "lineStats", "data": { "additions": 3, "deletions": 1 } }),
+        ]
+    );
+    assert_eq!(git(&["rev-parse", "refs/remotes/origin/main"]), base);
+
     let response = get(router.clone(), &url).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let updated = response.json();

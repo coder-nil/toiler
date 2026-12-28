@@ -127,15 +127,18 @@ test("Git 面板在远程区显示地址，分支同步数字仍由工作树选�
 });
 
 test("Git 操作区自动重读只读本地状态，工具栏刷新仍同步远程", () => {
-  assert.match(panel, /const refresh = useCallback\(async \(refreshRemote = false, remoteName = remoteChoice\.current\) => \{[\s\S]*?if \(!refreshRemote\) params\.set\("localOnly", "true"\)/);
-  assert.match(panel, /void refresh\(\)\.catch[^\n]+\[refresh, historyMutation\]/);
+  assert.match(panel, /if \(!refreshRemote\) params\.set\("localOnly", "true"\)/);
+  assert.match(panel, /if \(progressiveSignal\) params\.set\("progressive", "true"\)/);
+  assert.match(panel, /void refresh\(false, undefined, controller\.signal\)\.catch[\s\S]*?return \(\) => controller\.abort\(\);\s*\}, \[refresh, historyMutation\]/);
+  assert.match(panel, /generation === statusRequest\.current && !progressiveSignal\?\.aborted\) setSummary\(data\)/);
   assert.match(panel, /const refreshFromToolbar = async \(\) => \{[\s\S]*?const local = await refresh\(\);[\s\S]*?onChanged\(\);[\s\S]*?await refresh\(true\);/);
 });
 
 test("远程在 Git 操作区顶部，提交与提交并推送相邻，不再显示独立合并区", () => {
-  const headings = [...panel.matchAll(/<SectionTitle title=\{t\("(git\.\w+)"/g)].map((match) => match[1]);
-  assert.deepEqual(headings, ["git.changesSummary", "git.stagedSummary", "git.commit", "git.tags"]);
-  assert.ok(panel.indexOf("<GitRemoteControls") < panel.indexOf('<SectionTitle title={t("git.changesSummary"'));
+  const headings = [...panel.matchAll(/<SectionTitle title=\{[^\n]*?t\("(git\.\w+)"/g)].map((match) => match[1]);
+  assert.deepEqual(headings, ["git.changes", "git.stagedSummary", "git.commit", "git.tags"]);
+  assert.match(panel, /additions === null \|\| summary\.changes\.deletions === null \? t\("git\.changes"\) : t\("git\.changesSummary"/);
+  assert.ok(panel.indexOf("<GitRemoteControls") < panel.indexOf('<SectionTitle title={summary.changes.additions'));
   assert.doesNotMatch(panel, /MergeBranchPicker|git\.mergeBranch/);
   assert.match(panel, /label=\{t\("git\.commit"\)\} action="commit"[^\n]*run\("commit", \{ message \}\)[^\n]*\n\s*<ActionButton label=\{t\("git\.commitAndPush"\)\} action="commit_and_push"[^\n]*run\("commit_and_push", \{ message \}\)/);
 });

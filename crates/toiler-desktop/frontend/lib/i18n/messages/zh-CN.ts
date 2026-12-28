@@ -376,6 +376,7 @@ export const zhCNLocale: LocalePlugin = {
     "git.operationConflicts": "（{count} 个冲突）",
     "git.continue": "继续",
     "git.abort": "中止",
+    "git.changes": "变更",
     "git.changesSummary": "变更 · +{additions} −{deletions}",
     "git.noUnstagedChanges": "没有未暂存的变更",
     "git.stagedSummary": "已暂存 · {count}",

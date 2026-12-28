@@ -7,6 +7,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { ApiJsonError, readApiJson } from "@/lib/api-json";
 import { APPLICATION_VERSION } from "@/lib/changelog";
 import { gitOperationError, recordGitOperation } from "@/lib/git-operation-log";
+import { readGitPanelStatus } from "@/lib/git-panel-status";
 import { nextTagName, sortTagsDescending } from "@/lib/git-tags";
 import { isMacPlatform, isWindowsPlatform } from "@/lib/platform-key";
 import { revealNext } from "@/lib/typewriter";
@@ -49,7 +50,7 @@ type GitSummary = {
   operation: "merge" | "rebase" | "cherry-pick" | "revert" | null;
   mergeConflicts?: string[] | null;
   tags: string[];
-  changes: { files: GitFileStatus[]; additions: number; deletions: number };
+  changes: { files: GitFileStatus[]; additions: number | null; deletions: number | null };
   untrackedPaths: string[];
   pullBackup?: string;
 };
@@ -176,14 +177,21 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     setSecret(summary?.hasSavedCredential ? SAVED_CREDENTIAL_MASK : "");
   }, [credentialPrefillKey, summary?.hasSavedCredential, summary?.savedCredentialUsername]);
 
-  const refresh = useCallback(async (refreshRemote = false, remoteName = remoteChoice.current) => {
+  const refresh = useCallback(async (refreshRemote = false, remoteName = remoteChoice.current, progressiveSignal?: AbortSignal) => {
     // 文件状态和冲突不依赖远程；只有手动刷新才等待上游同步。
     const generation = ++statusRequest.current;
+    const publish = (data: GitSummary) => {
+      if (generation === statusRequest.current && !progressiveSignal?.aborted) setSummary(data);
+    };
     const params = new URLSearchParams({ cwd, remoteName });
     if (!refreshRemote) params.set("localOnly", "true");
-    const res = await fetch(`/api/git?${params}`);
-    const data = await readApiJson<GitSummary>(res, { hint: t("git.serverErrorHint") });
-    if (generation === statusRequest.current) setSummary(data);
+    if (progressiveSignal) params.set("progressive", "true");
+    const res = await fetch(`/api/git?${params}`, { signal: progressiveSignal });
+    const hint = t("git.serverErrorHint");
+    const data = progressiveSignal
+      ? await readGitPanelStatus(res, publish, hint)
+      : await readApiJson<GitSummary>(res, { hint });
+    publish(data);
     return data;
   }, [cwd, t]);
 
@@ -213,7 +221,16 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
     setModelUpgradeCwd(null);
   }, [cwd]);
 
-  useEffect(() => { void refresh().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason))); }, [refresh, historyMutation]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const generation = statusRequest.current + 1;
+    void refresh(false, undefined, controller.signal).catch((reason: unknown) => {
+      if (!controller.signal.aborted && generation === statusRequest.current) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    });
+    return () => controller.abort();
+  }, [refresh, historyMutation]);
 
   const run = useCallback(async (
     action: GitAction | "commit_and_push",
@@ -579,7 +596,7 @@ export function GitPanel({ cwd, sessionId, refreshTarget, refreshButtonClassName
               </ul>
             </div>}
             <div className="git-section">
-              <SectionTitle title={t("git.changesSummary", { additions: summary.changes.additions, deletions: summary.changes.deletions })} action={<>{unstaged.length > 0 && <ActionButton label={t("git.stageAll")} action="stage" busy={busy} onClick={() => void run("stage", { paths: unstaged.map((file) => file.filePath) })} />}{summary?.changes.files.length > 0 && <ActionButton label={t("git.discardAll")} action="discard_all" busy={busy} danger disabled={conflictCount > 0} title={t("git.discardAllTitle")} onClick={() => setConfirmingDiscardAll(true)} />}</>} />
+              <SectionTitle title={summary.changes.additions === null || summary.changes.deletions === null ? t("git.changes") : t("git.changesSummary", { additions: summary.changes.additions, deletions: summary.changes.deletions })} action={<>{unstaged.length > 0 && <ActionButton label={t("git.stageAll")} action="stage" busy={busy} onClick={() => void run("stage", { paths: unstaged.map((file) => file.filePath) })} />}{summary?.changes.files.length > 0 && <ActionButton label={t("git.discardAll")} action="discard_all" busy={busy} danger disabled={conflictCount > 0} title={t("git.discardAllTitle")} onClick={() => setConfirmingDiscardAll(true)} />}</>} />
               <FileList files={unstaged} empty={t("git.noUnstagedChanges")} busy={busy} selectedPath={activeWorktreeFile?.scope === "unstaged" ? activeWorktreeFile.path : undefined} onOpenDiff={(file) => onSelectFile({ scope: "unstaged", path: file.filePath })} onStage={(filePath) => void run("stage", { paths: [filePath] })} onDiscard={(file) => setConfirmingDiscardFile(file.filePath)} />
             </div>
             <div className="git-section">

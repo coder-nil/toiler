@@ -481,9 +481,17 @@ pub fn status(cwd: &Path) -> Value {
 }
 
 fn changes_at_root(cwd: &Path, root: &Path) -> Value {
+    let (mut changes, untracked) = collect_changes(cwd, root);
+    let stats = change_line_stats(cwd, root, &untracked);
+    changes["additions"] = stats["additions"].clone();
+    changes["deletions"] = stats["deletions"].clone();
+    changes
+}
+
+fn collect_changes(cwd: &Path, root: &Path) -> (Value, Vec<PathBuf>) {
     let entries = porcelain(root);
     let mut files: Vec<Value> = Vec::new();
-    let mut untracked_additions = 0u64;
+    let mut untracked = Vec::new();
     for entry in &entries {
         let absolute = root.join(&entry.path);
         if !is_inside(cwd, &absolute) {
@@ -491,7 +499,7 @@ fn changes_at_root(cwd: &Path, root: &Path) -> Value {
         }
         let (status_name, code) = classify(entry.index, entry.worktree);
         if status_name == "untracked" {
-            untracked_additions += count_lines(&absolute);
+            untracked.push(absolute.clone());
         }
         files.push(json!({
             "filePath": crate::paths::simplified(&absolute.to_string_lossy()),
@@ -501,7 +509,20 @@ fn changes_at_root(cwd: &Path, root: &Path) -> Value {
             "worktreeStatus": entry.worktree.to_string(),
         }));
     }
+    (
+        json!({
+            "isGitRepository": true,
+            "repositoryRoot": crate::paths::simplified(&root.to_string_lossy()),
+            "files": files,
+            "additions": null,
+            "deletions": null,
+        }),
+        untracked,
+    )
+}
 
+fn change_line_stats(cwd: &Path, root: &Path, untracked: &[PathBuf]) -> Value {
+    let untracked_additions: u64 = untracked.iter().map(|path| count_lines(path)).sum();
     let relative = relative_posix(root, cwd);
     let target = if relative.is_empty() {
         ".".to_string()
@@ -536,9 +557,6 @@ fn changes_at_root(cwd: &Path, root: &Path) -> Value {
     }
 
     json!({
-        "isGitRepository": true,
-        "repositoryRoot": crate::paths::simplified(&root.to_string_lossy()),
-        "files": files,
         "additions": additions + untracked_additions,
         "deletions": deletions,
     })
@@ -741,49 +759,87 @@ fn panel_status_with_store(
     refresh_remote: bool,
     selected: Option<&str>,
 ) -> Value {
+    let (mut summary, pending) = collect_panel_status(cwd, store, refresh_remote, selected);
+    if let Some((root, untracked)) = pending {
+        let stats = change_line_stats(cwd, &root, &untracked);
+        summary["changes"]["additions"] = stats["additions"].clone();
+        summary["changes"]["deletions"] = stats["deletions"].clone();
+    }
+    summary
+}
+
+/// 首屏先发出完整的操作状态，再计算仅用于展示的行数。复用同一次 status 的未跟踪列表。
+pub(crate) fn panel_status_progressive(
+    cwd: &Path,
+    selected: Option<&str>,
+    send_summary: impl FnOnce(Value) -> bool,
+) -> Option<Value> {
+    let (summary, pending) =
+        collect_panel_status(cwd, &CredentialStore::default(), false, selected);
+    if !send_summary(summary) {
+        return None;
+    }
+    Some(match pending {
+        Some((root, untracked)) => change_line_stats(cwd, &root, &untracked),
+        None => json!({ "additions": 0, "deletions": 0 }),
+    })
+}
+
+fn collect_panel_status(
+    cwd: &Path,
+    store: &CredentialStore,
+    refresh_remote: bool,
+    selected: Option<&str>,
+) -> (Value, Option<(PathBuf, Vec<PathBuf>)>) {
     // 没装 git 时不能报「此目录不是 Git 仓库」：那是两回事，前者需要装
     // 工具，后者需要 `git init`。前端靠这个字段决定显示哪种提示。
     if !git_available() {
-        return json!({
-            "gitAvailable": false,
-            "isGitRepository": false,
-            "repositoryRoot": Value::Null,
-            "branch": Value::Null,
-            "upstream": Value::Null,
-            "ahead": 0,
-            "behind": 0,
-            "remote": Value::Null,
-            "credentialKind": "none",
-            "hasSavedCredential": false,
-            "savedCredentialUsername": Value::Null,
-            "canRememberCredential": false,
-            "operation": Value::Null,
-            "branches": [],
-            "tags": [],
-            "changes": empty_changes(),
-            "untrackedPaths": [],
-        });
+        return (
+            json!({
+                "gitAvailable": false,
+                "isGitRepository": false,
+                "repositoryRoot": Value::Null,
+                "branch": Value::Null,
+                "upstream": Value::Null,
+                "ahead": 0,
+                "behind": 0,
+                "remote": Value::Null,
+                "credentialKind": "none",
+                "hasSavedCredential": false,
+                "savedCredentialUsername": Value::Null,
+                "canRememberCredential": false,
+                "operation": Value::Null,
+                "branches": [],
+                "tags": [],
+                "changes": empty_changes(),
+                "untrackedPaths": [],
+            }),
+            None,
+        );
     }
     let Some(root) = repository_root(cwd) else {
-        return json!({
-            "gitAvailable": true,
-            "isGitRepository": false,
-            "repositoryRoot": Value::Null,
-            "branch": Value::Null,
-            "upstream": Value::Null,
-            "ahead": 0,
-            "behind": 0,
-            "remote": Value::Null,
-            "credentialKind": "none",
-            "hasSavedCredential": false,
-            "savedCredentialUsername": Value::Null,
-            "canRememberCredential": crate::git_credentials::secure_storage_available(),
-            "operation": Value::Null,
-            "branches": [],
-            "tags": [],
-            "changes": empty_changes(),
-            "untrackedPaths": [],
-        });
+        return (
+            json!({
+                "gitAvailable": true,
+                "isGitRepository": false,
+                "repositoryRoot": Value::Null,
+                "branch": Value::Null,
+                "upstream": Value::Null,
+                "ahead": 0,
+                "behind": 0,
+                "remote": Value::Null,
+                "credentialKind": "none",
+                "hasSavedCredential": false,
+                "savedCredentialUsername": Value::Null,
+                "canRememberCredential": crate::git_credentials::secure_storage_available(),
+                "operation": Value::Null,
+                "branches": [],
+                "tags": [],
+                "changes": empty_changes(),
+                "untrackedPaths": [],
+            }),
+            None,
+        );
     };
 
     let branch = remotes::current_branch(&root);
@@ -807,7 +863,7 @@ fn panel_status_with_store(
     let (upstream, ahead, behind) = upstream_status(&root);
     let refs = ref_names(&root, &["refs/heads", "refs/tags"]);
     // 变更范围仍以传入的 cwd 为准，子目录不会被扩大到整个仓库。
-    let changes = changes_at_root(cwd, &root);
+    let (changes, untracked) = collect_changes(cwd, &root);
     let operation = operation_in_progress(&root);
     let merge_conflicts = if operation == Some("merge") {
         conflicts::paths(&root).ok()
@@ -826,7 +882,7 @@ fn panel_status_with_store(
             .and_then(|url| store.saved_username(url, kind))
     };
 
-    json!({
+    let summary = json!({
         "gitAvailable": true,
         "isGitRepository": true,
         "repositoryRoot": root.to_string_lossy(),
@@ -860,7 +916,8 @@ fn panel_status_with_store(
         "tags": short_ref_names(&refs, "refs/tags"),
         "changes": changes,
         "untrackedPaths": untracked_paths(&root),
-    })
+    });
+    (summary, Some((root, untracked)))
 }
 
 /// 状态刷新时同步上游引用；失败时保留旧引用。

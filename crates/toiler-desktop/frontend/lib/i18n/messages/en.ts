@@ -376,6 +376,7 @@ export const enLocale: LocalePlugin = {
     "git.operationConflicts": "({count} conflicts)",
     "git.continue": "Continue",
     "git.abort": "Abort",
+    "git.changes": "Changes",
     "git.changesSummary": "Changes · +{additions} −{deletions}",
     "git.noUnstagedChanges": "No unstaged changes",
     "git.stagedSummary": "Staged · {count}",
