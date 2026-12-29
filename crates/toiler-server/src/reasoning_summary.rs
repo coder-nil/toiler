@@ -8,10 +8,13 @@
 //! 模型地址始终保留上游地址，仅单次请求的模型副本指向本机。
 //! 每次请求用独立随机能力令牌，目标只能由进程内注册，完成或取消后立即撤销；
 //! 不接受外部指定 URL，不记录令牌、请求正文或凭据。
+//! 传输层失败（建连被拒、上传被掐断）在同一轮里重试一次再报 502；日志只留
+//! 失败类别与上游 host——reqwest 原文可能带查询凭据与令牌。
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -28,6 +31,15 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::state::AppState;
+
+/// 传输层失败（建连被拒、上传体被掐断）后额外重试的次数。
+///
+/// 重放会把同一份请求体再送一遍，上游可能已经受理并计费，所以只补一次抖动，
+/// 不做长重试；5xx 在 harness 层另有自己的退避重试。
+const TRANSPORT_RETRIES: usize = 1;
+
+/// 重试前的固定等待：建连失败拿不到 `retry-after`，短暂退让即可。
+const TRANSPORT_RETRY_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Clone)]
 struct Target {
@@ -230,6 +242,75 @@ fn relay_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error": {"message": message}}))).into_response()
 }
 
+/// reqwest 的错误文本可能带 URL 查询凭据或令牌，日志只留失败类别。
+fn transport_failure_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_redirect() {
+        "redirect"
+    } else {
+        "request"
+    }
+}
+
+/// 同上：日志里只放 host（不含 path / query），便于判断是哪家上游连不上。
+fn target_host(target: &Target) -> String {
+    url::Url::parse(&target.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// 把准备好的请求发到注册的上游；传输层失败先重试一次，仍失败才收起成 502。
+async fn send_upstream(
+    http: &reqwest::Client,
+    target: &Target,
+    request: reqwest::Request,
+) -> Result<reqwest::Response, Response> {
+    // 请求体是可在内存里克隆的字节，克隆失败（流式体）时退化为只试一次。
+    let mut attempts = vec![request];
+    while attempts.len() <= TRANSPORT_RETRIES {
+        let clone = attempts[attempts.len() - 1].try_clone();
+        match clone {
+            Some(clone) => attempts.push(clone),
+            None => break,
+        }
+    }
+    let total = attempts.len();
+    for (index, attempt) in attempts.into_iter().enumerate() {
+        match http.execute(attempt).await {
+            Ok(upstream) => return Ok(upstream),
+            Err(error) => {
+                let kind = transport_failure_kind(&error);
+                let attempt_number = index + 1;
+                if attempt_number < total {
+                    tracing::warn!(
+                        host = %target_host(target),
+                        kind,
+                        attempt = attempt_number,
+                        total,
+                        "推理摘要上游传输失败，稍后重试"
+                    );
+                    tokio::time::sleep(TRANSPORT_RETRY_DELAY).await;
+                } else {
+                    tracing::warn!(
+                        host = %target_host(target),
+                        kind,
+                        attempt = attempt_number,
+                        total,
+                        "推理摘要上游传输失败，放弃本次请求"
+                    );
+                }
+            }
+        }
+    }
+    Err(relay_error(StatusCode::BAD_GATEWAY, "推理摘要上游连接失败"))
+}
+
 async fn prepare_request(
     http: &reqwest::Client,
     target: &Target,
@@ -301,13 +382,8 @@ pub async fn responses(
     };
     let forward = async {
         let request = prepare_request(&relay.http, &target, request).await?;
-        relay
-            .http
-            .execute(request)
-            .await
-            .map(|upstream| streaming_response(upstream, target.signal.clone()))
-            // reqwest 错误可能包含令牌或 URL 查询凭据，不把它直接发给 UI 或日志。
-            .map_err(|_| relay_error(StatusCode::BAD_GATEWAY, "推理摘要上游连接失败"))
+        let upstream = send_upstream(&relay.http, &target, request).await?;
+        Ok(streaming_response(upstream, target.signal.clone()))
     };
     tokio::select! {
         biased;

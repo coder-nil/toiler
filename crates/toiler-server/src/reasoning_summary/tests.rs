@@ -1,5 +1,7 @@
 use super::*;
 use rpi_ai::types::{AssistantMessage, AssistantMessageEvent, Content, DoneReason, StopReason};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 fn model() -> Model {
@@ -421,6 +423,96 @@ async fn cancelled_request_does_not_connect_upstream() {
         route_status(&state, &registration.token, Some("127.0.0.1:1"), "{}").await,
         StatusCode::REQUEST_TIMEOUT
     );
+}
+
+/// 直连上游用的测试客户端：绕开系统代理，免得本机代理设置影响回环用例。
+fn direct_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+fn target_for(port: u16, signal: CancellationToken) -> Target {
+    Target {
+        url: format!("http://127.0.0.1:{port}/v1/responses"),
+        signal,
+    }
+}
+
+/// 起一个回环「上游」：先接受 `drop_first` 个连接但读完请求就掐断（模拟传输层
+/// 失败），之后对每个连接回一个 200。返回（端口，累计接受连接数）。
+async fn flaky_upstream(drop_first: usize) -> (u16, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let index = counter.fetch_add(1, Ordering::Relaxed);
+            // 先把请求读干净，否则没读完的数据会让关闭变成 RST 而不是干净的 EOF。
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer).await;
+            if index < drop_first {
+                drop(stream);
+                continue;
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                .await;
+            let _ = stream.flush().await;
+        }
+    });
+    (port, accepted)
+}
+
+/// 传输层抖动先在同一次中继里重试，不让用户看到 502 再整轮重跑。
+#[tokio::test]
+async fn transport_failure_is_retried_within_the_relay() {
+    let (port, accepted) = flaky_upstream(1).await;
+    let http = direct_http();
+    let target = target_for(port, CancellationToken::new());
+    let request = http.post(&target.url).body("{}").build().unwrap();
+    let upstream = send_upstream(&http, &target, request).await.unwrap();
+    assert_eq!(upstream.status(), StatusCode::OK);
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+}
+
+/// 一直连不上时，重试次数有上限，且最终仍是带原文案的 502。
+#[tokio::test]
+async fn transport_failures_stop_at_the_retry_limit() {
+    let (port, accepted) = flaky_upstream(usize::MAX).await;
+    let http = direct_http();
+    let target = target_for(port, CancellationToken::new());
+    let request = http.post(&target.url).body("{}").build().unwrap();
+    let response = send_upstream(&http, &target, request).await.unwrap_err();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(accepted.load(Ordering::Relaxed), 1 + TRANSPORT_RETRIES);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("推理摘要上游连接失败"));
+}
+
+/// 日志只能拿到失败类别与 host，不能是 reqwest 原文（原文可能带查询凭据）。
+#[tokio::test]
+async fn transport_failure_kind_and_host_are_loggable_without_secrets() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // 端口一关，连接会被直接拒绝，得到真实的 reqwest 连接错误。
+    drop(listener);
+    let http = direct_http();
+    let target = Target {
+        url: format!("http://127.0.0.1:{port}/v1/responses?api_key=fixture-not-a-secret"),
+        signal: CancellationToken::new(),
+    };
+    let request = http.post(&target.url).body("{}").build().unwrap();
+    let error = http.execute(request).await.unwrap_err();
+    assert_eq!(transport_failure_kind(&error), "connect");
+    let host = target_host(&target);
+    assert_eq!(host, "127.0.0.1");
+    assert!(!host.contains("fixture-not-a-secret"));
 }
 
 /// 透明传递 SSE 字节与 429/Retry-After，不缓存整段，不把失败伪装成 200。
