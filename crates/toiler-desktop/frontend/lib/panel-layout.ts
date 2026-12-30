@@ -70,6 +70,43 @@ export function getDefaultRightPanelWidth(viewportWidth: number): number {
   return clampPanelWidth(viewportWidth * 0.42, 360, 640);
 }
 
+/**
+ * 视口宽度是否落在移动端断点内。
+ *
+ * 0 及以下的宽度只表示「量不出布局」，不表示窗口变窄：最小化/隐藏的 WebView
+ * 会把布局报成空（`hooks/useAgentSession.ts` 里同样的 `clientHeight === 0`
+ * 判断）。若把 0 当成 640px 以下，`useIsMobile` 会在最小化的瞬间翻成 true，
+ * AppShell 的 `if (isMobile) setSidebarOpen(false)` 随即关掉侧边栏，而还原
+ * 窗口后 `sidebarOpen` 不会自动恢复——侧边栏就此一直隐藏。所以 0 宽按桌面算。
+ */
+export function isMobileViewportWidth(viewportWidth: number): boolean {
+  return viewportWidth > 0 && viewportWidth <= MOBILE_MAX_WIDTH;
+}
+
+/**
+ * 记住最后一次能测到的视口宽度；0、NaN 这类「量不出来」的读数一律忽略。
+ * useIsMobile 的订阅者必须在尺寸真的变过之后才翻档，不能因为最小化期间的
+ * 空布局翻档。
+ */
+export function createViewportWidthTracker(readWidth: () => number): () => number {
+  let lastKnown = 0;
+  return () => {
+    const width = readWidth();
+    if (Number.isFinite(width) && width > 0) lastKnown = width;
+    return lastKnown;
+  };
+}
+
+/**
+ * 由「读视口宽度」构造出 useIsMobile 需要的快照函数。
+ * readViewportWidth 在量不出布局时应返回 0（例如隐藏中的 WebView），
+ * 此时快照沿用上一次的有效宽度，从而保持原来的档位。
+ */
+export function createMobileSnapshotReader(readViewportWidth: () => number): () => boolean {
+  const trackedWidth = createViewportWidthTracker(readViewportWidth);
+  return () => isMobileViewportWidth(trackedWidth());
+}
+
 export function getSidebarMaxWidth(options: {
   viewportWidth: number;
   rightPanelOpen: boolean;
